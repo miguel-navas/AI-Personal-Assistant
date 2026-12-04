@@ -32,7 +32,16 @@
           <button id="core-motion" class="motion-button" type="button" aria-label="Pausar animações" title="Pausar animações" hidden>Ⅱ</button>
         </div>
       </div>
-      <div class="command-area">
+      <button id="mobile-cards-toggle" class="mobile-cards-toggle" type="button" aria-expanded="false"
+        aria-controls="iris-command-area iris-panel-left iris-panel-right" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/>
+          <circle cx="12" cy="12" r="2.6"/>
+          <path class="mobile-eye-slash" d="M3 3l18 18"/>
+        </svg>
+        <span>Mostrar cards</span>
+      </button>
+      <div class="command-area" id="iris-command-area">
         <section class="activity" aria-labelledby="activity-title">
           <header class="activity-heading">
             <h2 id="activity-title">Conversa</h2>
@@ -63,7 +72,7 @@
       </div>
     </section>
 
-    <div class="rail rail-left">
+    <div class="rail rail-left" id="iris-panel-left">
       <section class="module conditions" aria-labelledby="conditions-title">
         <h2 id="conditions-title"><span class="module-icon" aria-hidden="true">◷</span> Data, hora e clima</h2>
         <time class="clock" id="clock"></time>
@@ -90,7 +99,7 @@
       </section>
     </div>
 
-    <div class="rail rail-right">
+    <div class="rail rail-right" id="iris-panel-right">
       <section class="module inbox" aria-labelledby="inbox-title">
         <header class="module-heading"><h2 id="inbox-title"><span class="module-icon" aria-hidden="true">✉</span> E-mails</h2><span class="count" id="inbox-count">2 não lidos</span></header>
         <ul class="module-list">

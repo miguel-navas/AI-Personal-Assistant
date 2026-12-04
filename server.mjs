@@ -14,6 +14,7 @@ const ASSETS = new Map([
   ['/', 'index.html'], ['/index.html', 'index.html'], ['/styles.css', 'styles.css'],
   ['/background.js', 'background.js'], ['/avatar.js', 'avatar.js'], ['/app.js', 'app.js'],
   ['/assets/ia-4.jpg', 'assets/ia-4.jpg'],
+  ['/iris-voice-preview.wav', 'iris-voice-preview.wav'],
   ['/fonts/oxanium.woff2', 'fonts/oxanium.woff2'], ['/fonts/orbitron.woff2', 'fonts/orbitron.woff2'],
 ]);
 const MIME = {
@@ -22,6 +23,7 @@ const MIME = {
   '.js': 'text/javascript; charset=utf-8',
   '.jpg': 'image/jpeg',
   '.woff2': 'font/woff2',
+  '.wav': 'audio/wav',
 };
 const ERRORS = {
   400: 'Envie uma conversa válida, começando com uma mensagem de usuário.',
@@ -44,7 +46,7 @@ function setCommonHeaders(res) {
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   res.setHeader('Content-Security-Policy', [
-    "default-src 'none'", "script-src 'self'", "style-src 'self'", "font-src 'self'",
+    "default-src 'none'", "script-src 'self'", "style-src 'self'", "font-src 'self'", "media-src 'self'",
     "img-src 'self' data:", "connect-src 'self'", "object-src 'none'", "base-uri 'none'",
     "frame-ancestors 'none'", "form-action 'none'",
   ].join('; '));

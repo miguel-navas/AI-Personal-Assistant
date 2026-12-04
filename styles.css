@@ -170,6 +170,33 @@ p, h2 { margin: 0; }
   .rail { grid-template-rows: none; }
 }
 
+
+.mobile-cards-toggle { display: none; }
+@media (max-width: 540px), (max-width: 925px) and (pointer: coarse) {
+  .dashboard[data-mobile-cards="closed"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "center";
+  }
+  .dashboard[data-mobile-cards="closed"] :is(.command-area, .rail) { display: none; }
+  #avatar-toggle:disabled { display: none; }
+  .mobile-cards-toggle:not([hidden]) {
+    display: inline-flex;
+    align-items: center;
+    align-self: center;
+    justify-content: center;
+    gap: 9px;
+    min-height: 44px;
+    padding: 0 16px;
+    border: 1px solid var(--corner);
+    border-radius: 999px;
+    background: var(--page);
+    color: var(--accent);
+  }
+  .mobile-cards-toggle svg { width: 20px; height: 20px; }
+  .mobile-eye-slash { display: none; }
+  .mobile-cards-toggle[aria-expanded="true"] .mobile-eye-slash { display: inline; }
+}
+
 /* Estados da conversa local */
 .core-status[data-state="thinking"] { color: #ffc18b; }
 .core-status[data-state="speaking"] { color: #ff995b; }

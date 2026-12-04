@@ -1,3 +1,20 @@
+// Mobile disclosure only; desktop panels follow the existing grid.
+const mobileCardsToggle = document.querySelector('#mobile-cards-toggle');
+if (mobileCardsToggle) {
+  const dashboard = mobileCardsToggle.closest('.dashboard');
+  const label = mobileCardsToggle.querySelector('span');
+  function setMobileCards(expanded) {
+    dashboard.dataset.mobileCards = expanded ? 'open' : 'closed';
+    mobileCardsToggle.setAttribute('aria-expanded', String(expanded));
+    label.textContent = expanded ? 'Ocultar cards' : 'Mostrar cards';
+  }
+  setMobileCards(false);
+  mobileCardsToggle.hidden = false;
+  mobileCardsToggle.addEventListener('click', () => {
+    setMobileCards(mobileCardsToggle.getAttribute('aria-expanded') !== 'true');
+  });
+}
+
 const clock = document.querySelector('#clock');
 const today = document.querySelector('#today');
 const form = document.querySelector('#command-form');
@@ -131,6 +148,7 @@ function getPortugueseVoice() {
 }
 
 function stopSpeaking() {
+  if (previewPlaying) finishRecordedPreview(previewAttempt);
   if (!activeSpeech) return;
   activeSpeech = undefined;
   speechStarted = false;
@@ -198,10 +216,40 @@ function speak(text) {
 if (supportsVoice) speech.getVoices();
 voicePreview.hidden = false;
 voiceToggle.hidden = !supportsVoice;
-voicePreview.addEventListener('click', () => {
+const previewButtonLabel = voicePreview.textContent;
+const previewAudio = new Audio('./iris-voice-preview.wav');
+previewAudio.preload = 'none';
+let previewAttempt = 0;
+let previewPlaying = false;
+
+function finishRecordedPreview(attempt, failed = false) {
+  if (!previewPlaying || attempt !== previewAttempt) return;
+  previewPlaying = false;
+  previewAttempt++;
+  previewAudio.pause();
+  if (previewAudio.readyState) previewAudio.currentTime = 0;
+  voicePreview.textContent = previewButtonLabel;
+  if (failed) setStatus('unavailable', 'Não foi possível tocar o áudio da demonstração', 6500);
+  else if (status.dataset.state === 'speaking') showReady();
+}
+previewAudio.addEventListener('ended', () => finishRecordedPreview(previewAttempt));
+previewAudio.addEventListener('error', () => finishRecordedPreview(previewAttempt, true));
+
+voicePreview.addEventListener('click', async () => {
   if (activeRequest) return;
-  if (activeSpeech) stopSpeaking();
-  else speak('Olá. Eu sou a Íris. Pronta para ajudar.');
+  if (previewPlaying) return finishRecordedPreview(previewAttempt);
+  if (activeSpeech) return stopSpeaking();
+  if (supportsVoice && getPortugueseVoice()) return speak('Olá. Eu sou a Íris. Pronta para ajudar.');
+
+  const attempt = ++previewAttempt;
+  previewPlaying = true;
+  voicePreview.textContent = 'Parar voz';
+  setStatus('speaking', 'Reproduzindo demonstração');
+  try {
+    await previewAudio.play();
+  } catch {
+    finishRecordedPreview(attempt, true);
+  }
 });
 voiceToggle.addEventListener('click', () => {
   voiceEnabled = !voiceEnabled;

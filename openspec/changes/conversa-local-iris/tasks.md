@@ -16,4 +16,4 @@
 - [x] 3.1 Testar adaptador com provedor simulado: contexto, indisponibilidade, cancelamento, timeout, limites, origem, saída inerte e ausência de encaminhamento externo.
 - [x] 3.2 Testar no Edge ou Chrome no Windows com um modelo local real, em duas interações relacionadas, e verificar comandos funcionando com Ollama desligado.
 - [x] 3.3 Verificar por inspeção e teste que o fluxo não persiste mensagens, não executa ações nem altera permissões do sistema.
-- [ ] 3.4 Documentar como iniciar e parar o teste local. Registrar evidências sanitizadas e pedir aceite antes de ampliar funções.
+- [x] 3.4 Documentar como iniciar e parar o teste local. Registrar evidências sanitizadas e pedir aceite antes de ampliar funções.
