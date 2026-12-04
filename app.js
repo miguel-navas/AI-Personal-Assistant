@@ -39,6 +39,7 @@ const canChat = window.location.protocol === 'http:' && window.location.hostname
 const INPUT_LIMIT = 2000;
 const PAIR_LIMIT = 6;
 const TIME_LIMIT = 45_000;
+let modelState = canChat ? 'loading' : 'unavailable';
 
 const timeFormat = new Intl.DateTimeFormat('pt-BR', { timeStyle: 'short' });
 const dateFormat = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'full' });
@@ -50,6 +51,67 @@ function updateClock() {
   today.textContent = dateFormat.format(now);
 }
 
+// BEGIN IRIS LOCAL CALENDAR
+// Equinócios e solstícios em UTC, por ordem março/junho/setembro/dezembro.
+// Fonte: https://aa.usno.navy.mil/api/seasons?year=2026 (consultado por ano).
+// 2024 fornece a transição anterior a janeiro de 2025. Não busca dados em execução.
+const irisCalendar = (() => {
+  const transitions = [
+    ["2024-03-20T03:06:00Z","2024-06-20T20:51:00Z","2024-09-22T12:44:00Z","2024-12-21T09:20:00Z"],
+    ["2025-03-20T09:01:00Z","2025-06-21T02:42:00Z","2025-09-22T18:19:00Z","2025-12-21T15:03:00Z"],
+    ["2026-03-20T14:46:00Z","2026-06-21T08:24:00Z","2026-09-23T00:05:00Z","2026-12-21T20:50:00Z"],
+    ["2027-03-20T20:25:00Z","2027-06-21T14:11:00Z","2027-09-23T06:02:00Z","2027-12-22T02:42:00Z"],
+    ["2028-03-20T02:17:00Z","2028-06-20T20:02:00Z","2028-09-22T11:45:00Z","2028-12-21T08:19:00Z"],
+    ["2029-03-20T08:02:00Z","2029-06-21T01:48:00Z","2029-09-22T17:38:00Z","2029-12-21T14:14:00Z"],
+    ["2030-03-20T13:52:00Z","2030-06-21T07:31:00Z","2030-09-22T23:27:00Z","2030-12-21T20:09:00Z"],
+    ["2031-03-20T19:41:00Z","2031-06-21T13:17:00Z","2031-09-23T05:15:00Z","2031-12-22T01:55:00Z"],
+    ["2032-03-20T01:22:00Z","2032-06-20T19:09:00Z","2032-09-22T11:11:00Z","2032-12-21T07:56:00Z"],
+    ["2033-03-20T07:22:00Z","2033-06-21T01:01:00Z","2033-09-22T16:51:00Z","2033-12-21T13:46:00Z"],
+    ["2034-03-20T13:17:00Z","2034-06-21T06:44:00Z","2034-09-22T22:39:00Z","2034-12-21T19:34:00Z"],
+    ["2035-03-20T19:02:00Z","2035-06-21T12:33:00Z","2035-09-23T04:39:00Z","2035-12-22T01:31:00Z"]
+  ].map(row => row.map(Date.parse));
+  const seasonPhrases = ['no outono', 'no inverno', 'na primavera', 'no verão'];
+
+  function seasonReply(words, now) {
+    const region = / no (brasil|hemis?ferio (?:sul|norte))$/.exec(words);
+    if (region) words = words.slice(0, region.index);
+    const north = region?.[1]?.endsWith(' norte') === true;
+    const hemisphere = north ? 'norte' : 'sul';
+    const current = /^(?:em (?:que|qual) estacao(?: do ano)? (?:estamos|nos estamos)|(?:em )?que estacao(?: do ano)? (?:e hoje|e agora)|qual (?:e )?a estacao(?: do ano)?(?: atual| de hoje| agora)?|estacao (?:do ano|atual))$/.test(words);
+    const dated = /^(?:qual (?:e )?a estacao(?: do ano)?|(?:em )?(?:qual|que) estacao(?: do ano)? (?:estavamos|estaremos|estamos)) em (\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(words);
+    if (!current && !dated) return null;
+    let instant = now;
+    let explicitLabel;
+    if (dated) {
+      const [, dd, mm, yyyy] = dated;
+      const [day, month, year] = [dd,mm,yyyy].map(Number);
+      // Uma data sem hora representa o meio-dia no horário de Brasília.
+      instant = new Date(Date.UTC(year, month - 1, day, 15));
+      if (instant.getUTCFullYear() !== year || instant.getUTCMonth() !== month - 1 || instant.getUTCDate() !== day)
+        return 'Essa data não é válida. Use o formato dia, mês e ano.';
+      explicitLabel = new Intl.DateTimeFormat('pt-BR', {dateStyle:'long', timeZone:'America/Sao_Paulo'}).format(instant);
+    }
+    const year = instant.getUTCFullYear();
+    if (!Number.isInteger(year) || year < 2025 || year > 2035)
+      return 'Meu calendário astronômico local cobre somente os anos de 2025 a 2035.';
+    const row = transitions[year - 2024];
+    const idx = row.findLastIndex(startsAt => Number(instant) >= startsAt);
+    const southernIndex = idx < 0 ? 3 : idx;
+    const phase = seasonPhrases[(southernIndex + (north ? 2 : 0)) % seasonPhrases.length];
+    return explicitLabel
+      ? 'Ao meio-dia de ' + explicitLabel + ', no horário de Brasília, a estação é ' + phase.replace(/^na /, 'a ').replace(/^no /, 'o ') + ' no hemisfério ' + hemisphere + '.'
+      : 'Estamos ' + phase + ', pelo calendário astronômico do hemisfério ' + hemisphere + '.';
+  }
+
+  function plainModelReply(text) {
+    // Keep literal arithmetic, bullets and underscores not paired as emphasis.
+    return text.replace(/(\\?\*\\?\*|__)([^\s\r\n](?:[^\r\n]*?[^\s\r\n])?)\1/g, '$2').trim();
+  }
+
+  return Object.freeze({seasonReply, plainModelReply});
+})();
+// END IRIS LOCAL CALENDAR
+
 function localReply(command, now) {
   const dictated = /^diga(?:\s*:\s*|\s+)([\s\S]+)$/iu.exec(command)?.[1].trim();
   if (dictated) return dictated;
@@ -59,6 +121,8 @@ function localReply(command, now) {
     .replace(/^por favor,? /, '').replace(/,? por favor$/, '')
     .replace(/^(?:(?:voce )?pode )?(?:me )?(?:diga|informe|me dizer|dizer|informar) /, '')
     .replace(/^(?:as|a|o) (?=horas?$|horario$)/, '');
+  const season = irisCalendar.seasonReply(words, now);
+  if (season !== null) return season;
   if (/^(?:(?:que|quantas) horas?(?: (?:sao|e))?|qual (?:e )?(?:a hora|o horario)|hora(?: atual)?|horario(?: atual)?)$/.test(words)) {
     return 'Agora são ' + timeFormat.format(now) + '.';
   }
@@ -66,7 +130,7 @@ function localReply(command, now) {
     return 'Hoje é ' + dateFormat.format(now) + '.';
   }
   if (/^(?:ajuda|comandos?(?: (?:locais|disponiveis))?|(?:o )?que voce pode fazer|como funciona)$/.test(words)) {
-    return 'Posso informar a hora e a data. Para ouvir uma frase, escreva “Diga:” seguido do texto.';
+    return 'Posso informar a hora, a data e a estação do ano. Para ouvir uma frase, escreva “Diga:” seguido do texto.';
   }
   if (/^(?:ola|oi|bom dia|boa tarde|boa noite)$/.test(words)) return 'Olá. Em que posso ajudar?';
   return null;
@@ -133,8 +197,39 @@ function setStatus(state, text, duration) {
   if (duration) statusTimeout = window.setTimeout(showReady, duration);
 }
 
-function showReady(text = canChat ? 'Pronta para conversar' : 'Modo local: comandos básicos', duration) {
-  setStatus('ready', text, duration);
+function showReady(text, duration) {
+  if (!text && canChat && modelState === 'loading') {
+    setStatus('thinking', 'Carregando modelo… Você já pode usar os comandos básicos.');
+    return;
+  }
+  if (!text && canChat && modelState === 'unavailable') {
+    setStatus('unavailable', 'Modelo indisponível. Reinicie a Íris ou use os comandos básicos.');
+    return;
+  }
+  setStatus('ready', text ?? (canChat ? 'Pronta para conversar' : 'Modo local: comandos básicos'), duration);
+}
+
+async function watchModelStartup() {
+  const deadline = performance.now() + 125_000;
+  while (performance.now() < deadline && modelState === 'loading') {
+    try {
+      const response = await fetch('/api/model-status', {
+        cache: 'no-store', mode: 'same-origin', credentials: 'omit', redirect: 'error',
+        signal: AbortSignal.timeout(2500)
+      });
+      if (!response.ok) break;
+      const result = await response.json();
+      if (result?.state === 'ready' || result?.state === 'unavailable') {
+        modelState = result.state;
+        if (!activeRequest && !activeSpeech && !previewPlaying) showReady();
+        return;
+      }
+      if (result?.state !== 'loading') break;
+    } catch { break; }
+    await new Promise(resolve => window.setTimeout(resolve, 500));
+  }
+  modelState = 'unavailable';
+  if (!activeRequest && !activeSpeech && !previewPlaying) showReady();
 }
 
 function getPortugueseVoice() {
@@ -325,7 +420,7 @@ async function requestReply(command) {
       unavailable(responseError(502));
       return;
     }
-    const answer = result.text.trim();
+    const answer = irisCalendar.plainModelReply(result.text) || result.text.trim();
     // The full answer is visible. Only the bounded version goes back to the model.
     const contextAnswer = answer.slice(0, INPUT_LIMIT).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
     modelHistory = [...modelHistory, { role: 'user', content: command }, { role: 'assistant', content: contextAnswer }]
@@ -357,6 +452,10 @@ function submitCommand(value) {
   stopSpeaking();
   const now = new Date();
   const reply = localReply(command, now);
+  if (reply === null && canChat && modelState !== 'ready') {
+    showReady(); // Preserve the unsent text until the model is ready.
+    return false;
+  }
   appendMessage('user', command, now);
   clear.disabled = false;
   if (reply !== null) {
@@ -413,6 +512,7 @@ clear.addEventListener('click', () => {
 window.addEventListener('pagehide', clearConversation);
 showReady();
 syncControls();
+if (canChat) void watchModelStartup();
 
 
 updateClock();

@@ -26,6 +26,7 @@ const MIME = {
   '.wav': 'audio/wav',
 };
 const ERRORS = {
+  425: 'O modelo local ainda está carregando.' ,
   400: 'Envie uma conversa válida, começando com uma mensagem de usuário.',
   403: 'Esta origem não pode acessar a Iris local.',
   404: 'Recurso não encontrado.',
@@ -190,6 +191,42 @@ async function verifyLocalModel(ollamaPort, signal) {
       !Array.isArray(show.capabilities) || !show.capabilities.includes('completion')) throw new Failure(503);
 }
 
+const MODEL_KEEP_ALIVE = '5m';
+const WARMUP_TIMEOUT_MS = 120_000;
+
+function createModelWarmup(ollamaPort, enabled) {
+  let state = enabled ? 'loading' : 'ready';
+  let controller;
+
+  async function start() {
+    if (!enabled || controller || state !== 'loading') return;
+    controller = new AbortController();
+    const signal = controller.signal;
+    const timer = setTimeout(() => controller.abort(new Failure(504)), WARMUP_TIMEOUT_MS);
+    timer.unref();
+    try {
+      await verifyLocalModel(ollamaPort, signal);
+      // An empty prompt loads the pinned local model without running a user prompt.
+      const result = await localJson(ollamaPort, '/api/generate', {
+        model: MODEL, stream: false, keep_alive: MODEL_KEEP_ALIVE,
+      }, 64 * 1024, signal);
+      if (hasRemoteMetadata(result) || result.model !== MODEL || result.done !== true ||
+          result.done_reason !== 'load' || signal.aborted) throw new Failure(502);
+      state = 'ready';
+    } catch {
+      state = 'unavailable'; // No prompt, model payload or upstream error gets exposed.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return {
+    get state() { return state; },
+    start,
+    close() { controller?.abort(new Failure(503)); },
+  };
+}
+
 function reportMetrics(body, onMetrics) {
   if (!onMetrics) return;
   const metricKeys = ['load_duration', 'prompt_eval_duration', 'eval_duration', 'total_duration',
@@ -217,7 +254,7 @@ async function chat(req, res, { ollamaPort, timeoutMs, onMetrics }) {
       req, MAX_REQUEST_BYTES, abort.signal, new Failure(400), new Failure(413)), 400));
     await verifyLocalModel(ollamaPort, abort.signal);
     const answer = await localJson(ollamaPort, '/api/chat', {
-      model: MODEL, messages, stream: false, options: { num_predict: 256 },
+      model: MODEL, messages, stream: false, keep_alive: MODEL_KEEP_ALIVE, options: { num_predict: 256 },
     }, 64 * 1024, abort.signal);
     if (hasRemoteMetadata(answer) || answer.model !== MODEL || answer.done !== true ||
         answer.message?.role !== 'assistant' ||
@@ -236,10 +273,12 @@ async function chat(req, res, { ollamaPort, timeoutMs, onMetrics }) {
 }
 
 // Ports/callback here are trusted in-process test hooks, not environment upstream overrides or HTTP parameters.
-export function createIrisServer({ ollamaPort = 11434, timeoutMs = 45000, onMetrics } = {}) {
+export function createIrisServer({ ollamaPort = 11434, timeoutMs = 45000, onMetrics, preload = false } = {}) {
   if (!Number.isInteger(ollamaPort) || ollamaPort < 1 || ollamaPort > 65535 ||
       !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 45000 ||
+      typeof preload !== 'boolean' ||
       (onMetrics !== undefined && typeof onMetrics !== 'function')) throw new TypeError('Configuração local inválida.');
+  const warmup = createModelWarmup(ollamaPort, preload);
   const server = http.createServer({
     maxHeaderSize: 16 * 1024, headersTimeout: 10000, requestTimeout: 45000,
   }, async (req, res) => {
@@ -251,12 +290,21 @@ export function createIrisServer({ ollamaPort = 11434, timeoutMs = 45000, onMetr
       const expectedHost = LOOPBACK + ':' + server.address()?.port;
       if (req.socket.localAddress !== LOOPBACK || req.socket.remoteAddress !== LOOPBACK ||
           singleHeader(req, 'host') !== expectedHost) throw new Failure(403);
+      if (req.url === '/api/model-status') {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          res.setHeader('Allow', 'GET, HEAD');
+          throw new Failure(405);
+        }
+        respond(res, req.method, 200, { state: warmup.state });
+        return;
+      }
       if (req.url === '/api/chat') {
         if (req.method !== 'POST') {
           res.setHeader('Allow', 'POST');
           throw new Failure(405);
         }
         if (singleHeader(req, 'origin') !== 'http://' + expectedHost) throw new Failure(403);
+        if (warmup.state !== 'ready') throw new Failure(warmup.state === 'loading' ? 425 : 503);
         await chat(req, res, { ollamaPort, timeoutMs, onMetrics });
         return;
       }
@@ -272,6 +320,8 @@ export function createIrisServer({ ollamaPort = 11434, timeoutMs = 45000, onMetr
       reject(req, res, error instanceof Failure ? error.status : 503);
     }
   });
+  server.once('listening', () => { void warmup.start(); });
+  server.once('close', () => warmup.close());
   // Restrict even programmatic .listen() callers to an explicit loopback address.
   const listen = server.listen.bind(server);
   server.listen = (port, host, callback) => {
@@ -294,7 +344,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error('IRIS_PORT inválida.');
     process.exitCode = 1;
   } else {
-    const server = createIrisServer({ ollamaPort: useIsolatedOllama ? 11529 : 11434 });
+    const server = createIrisServer({ ollamaPort: useIsolatedOllama ? 11529 : 11434, preload: useIsolatedOllama });
     server.on('error', () => {
       console.error('Não foi possível iniciar a Iris na porta local indicada.');
       process.exitCode = 1;

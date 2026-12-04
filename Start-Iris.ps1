@@ -227,7 +227,7 @@ try {
     if ($activeNow.Port -contains 43177) { throw 'A porta 43177 foi ocupada durante a inicialização.' }
     $ui = Start-OwnProcess $job $node
     Wait-OwnLoopback $ui 43177 15
-    Write-Output 'Íris pronta em http://127.0.0.1:43177/. Abra o endereço manualmente. Para parar, pressione Ctrl+C.'
+    Write-Output 'Abra http://127.0.0.1:43177/. A página indica quando o modelo estiver pronto. Para parar, pressione Ctrl+C.'
     while (-not $ui.HasExited -and -not $daemon.HasExited) { Start-Sleep -Milliseconds 350 }
     throw 'Um dos processos próprios da Íris terminou. A sessão local será encerrada.'
 }

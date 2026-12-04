@@ -33,13 +33,22 @@ tiver certeza de como o Ollama foi iniciado, prefira o inicializador ou o modo b
 O endereço continua sendo http://127.0.0.1:43177/. Use o endereço exato, não localhost.
 Se o modelo estiver indisponível, a Íris não usa um provedor remoto como alternativa.
 
+Na inicialização pelo PowerShell, a interface mostra **Carregando modelo** enquanto o Ollama
+carrega o Gemma local. Comandos básicos continuam disponíveis. O campo preserva mensagens
+para o modelo até ele ficar pronto. Após inatividade, ele pode ser descarregado pelo Ollama.
+
 ## Modo básico e voz
 
 Abra **index.html** diretamente no navegador para comandos simples, sem Node ou Ollama:
-**Que horas são?**, **Qual a data de hoje?**, **Ajuda** e **Diga: bom dia**. Digite no campo
+**Que horas são?**, **Qual a data de hoje?**, **Em que estação estamos?**, **Ajuda** e **Diga: bom dia**. Digite no campo
 de texto; a Íris não ativa o microfone. Para ouvir **Microsoft Maria**, ela precisa estar
 instalada no Windows e disponível no navegador como voz local em português. A Íris
 não baixa vozes nem usa voz da nuvem; a resposta escrita não depende da voz.
+
+As estações seguem o calendário astronômico e o relógio do Windows. O hemisfério sul é o padrão;
+para consultar o outro, acrescente “no hemisfério norte” à pergunta.
+Os instantes de transição de 2025–2035 são do [Observatório Naval dos EUA](https://aa.usno.navy.mil/data/Earth_Seasons).
+Não há consulta de rede ao responder. Datas informadas sem hora são avaliadas ao meio-dia de Brasília.
 
 ## O que vai para o modelo
 
