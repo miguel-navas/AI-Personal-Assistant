@@ -1,0 +1,14 @@
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.secret
+node_modules/
+.ollama/
+_bmad/
+_bmad-output/
+.agents/
+.claude/
+.codex/
+assets/ia-4.jpg

@@ -1,0 +1,660 @@
+const clock = document.querySelector('#clock');
+const today = document.querySelector('#today');
+const form = document.querySelector('#command-form');
+const input = document.querySelector('#command');
+const sendButton = form.querySelector('[type="submit"]');
+const messages = document.querySelector('#messages');
+const clear = document.querySelector('#clear');
+const cancelRequest = document.querySelector('#cancel-request');
+const quickButtons = [...document.querySelectorAll('[data-command]')];
+const status = document.querySelector('#core-status');
+const statusLabel = status.querySelector('span');
+const welcome = messages.firstElementChild.cloneNode(true);
+const voicePreview = document.querySelector('#voice-preview');
+const voiceToggle = document.querySelector('#voice-toggle');
+const coreVisual = document.querySelector('#core-visual');
+const avatar = document.querySelector('#iris-avatar');
+const avatarImage = avatar.querySelector('img');
+const avatarToggle = document.querySelector('#avatar-toggle');
+const speech = window.speechSynthesis;
+const supportsVoice = Boolean(speech && window.SpeechSynthesisUtterance);
+const canChat = window.location.protocol === 'http:' && window.location.hostname === '127.0.0.1';
+const INPUT_LIMIT = 2000;
+const PAIR_LIMIT = 6;
+const TIME_LIMIT = 45_000;
+
+const timeFormat = new Intl.DateTimeFormat('pt-BR', { timeStyle: 'short' });
+const dateFormat = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'full' });
+
+function updateClock() {
+  const now = new Date();
+  clock.textContent = timeFormat.format(now);
+  clock.dateTime = now.toISOString();
+  today.textContent = dateFormat.format(now);
+}
+
+function localReply(command, now) {
+  const dictated = /^diga(?:\s*:\s*|\s+)([\s\S]+)$/iu.exec(command)?.[1].trim();
+  if (dictated) return dictated;
+  if (/^diga\s*:?\s*$/iu.test(command)) return 'Escreva a frase depois de “Diga:”.';
+  const words = command.toLocaleLowerCase('pt-BR').normalize('NFD').replace(/\p{M}/gu, '')
+    .replace(/[.!?]+$/, '').trim().replace(/\s+/g, ' ')
+    .replace(/^por favor,? /, '').replace(/,? por favor$/, '')
+    .replace(/^(?:(?:voce )?pode )?(?:me )?(?:diga|informe|me dizer|dizer|informar) /, '')
+    .replace(/^(?:as|a|o) (?=horas?$|horario$)/, '');
+  if (/^(?:(?:que|quantas) horas?(?: (?:sao|e))?|qual (?:e )?(?:a hora|o horario)|hora(?: atual)?|horario(?: atual)?)$/.test(words)) {
+    return 'Agora são ' + timeFormat.format(now) + '.';
+  }
+  if (/^(?:qual (?:e )?a data(?: de hoje)?|(?:a )?data(?: de hoje| atual)?|(?:que|qual) dia(?: e hoje| e| de hoje)?|que dia da semana (?:e hoje|e)|dia de hoje)$/.test(words)) {
+    return 'Hoje é ' + dateFormat.format(now) + '.';
+  }
+  if (/^(?:ajuda|comandos?(?: (?:locais|disponiveis))?|(?:o )?que voce pode fazer|como funciona)$/.test(words)) {
+    return 'Posso informar a hora e a data. Para ouvir uma frase, escreva “Diga:” seguido do texto.';
+  }
+  if (/^(?:ola|oi|bom dia|boa tarde|boa noite)$/.test(words)) return 'Olá. Em que posso ajudar?';
+  return null;
+}
+
+function appendMessage(role, message, now = new Date()) {
+  const entry = document.createElement('article');
+  entry.className = 'message ' + role;
+
+  const meta = document.createElement('div');
+  meta.className = 'message-meta';
+  const author = document.createElement('strong');
+  author.textContent = role === 'user' ? 'Você' : 'Iris';
+  const timestamp = document.createElement('time');
+  timestamp.dateTime = now.toISOString();
+  timestamp.textContent = timeFormat.format(now);
+  meta.append(author, timestamp);
+
+  const content = document.createElement('p');
+  content.textContent = message;
+  entry.append(meta, content);
+  messages.append(entry);
+  messages.scrollTop = messages.scrollHeight;
+}
+
+let statusTimeout;
+let voiceEnabled = true;
+let activeSpeech;
+let speechStarted = false;
+let showAvatarInStandby = false;
+let hideAvatarUntilNextReply = false;
+let generation = 0;
+let activeRequest = null;
+let modelHistory = [];
+let refreshCoreFrame = () => {};
+let noteCoreSpeechWord = () => {};
+
+function refreshAvatar() {
+  const ready = avatarImage.complete && avatarImage.naturalWidth > 0;
+  const visible = ready && (showAvatarInStandby || (speechStarted && !hideAvatarUntilNextReply));
+  coreVisual.classList.toggle('is-avatar-visible', visible);
+  coreVisual.classList.toggle('is-speaking', visible && speechStarted);
+  avatar.setAttribute('aria-hidden', String(!visible));
+  avatarToggle.disabled = !ready;
+  avatarToggle.textContent = visible ? 'Ver esfera' : 'Ver Iris';
+}
+
+avatarImage.addEventListener('load', refreshAvatar);
+avatarToggle.addEventListener('click', () => {
+  showAvatarInStandby = !coreVisual.classList.contains('is-avatar-visible');
+  hideAvatarUntilNextReply = speechStarted && !showAvatarInStandby;
+  refreshAvatar();
+});
+refreshAvatar();
+
+function setStatus(state, text, duration) {
+  window.clearTimeout(statusTimeout);
+  status.dataset.state = state;
+  if (coreVisual.dataset.state !== state) {
+    coreVisual.dataset.state = state;
+    refreshCoreFrame();
+  }
+  statusLabel.textContent = text;
+  if (duration) statusTimeout = window.setTimeout(showReady, duration);
+}
+
+function showReady(text = canChat ? 'Pronta para conversar' : 'Modo local: comandos básicos', duration) {
+  setStatus('ready', text, duration);
+}
+
+function getPortugueseVoice() {
+  const portuguese = speech.getVoices().filter((voice) => voice.localService && /^pt(?:-|$)/i.test(voice.lang));
+  const isBrazilian = (voice) => voice.lang.toLowerCase() === 'pt-br';
+  const microsoftMaria = portuguese.find((voice) => isBrazilian(voice) && /\bmicrosoft\b.*\bmaria\b/i.test(voice.name));
+  const feminine = /\b(maria|francisca|fernanda|luciana|vitoria|camila|leticia|joana|ines|catarina|raquel|helena)\b/i;
+  const preferred = portuguese.filter((voice) => feminine.test(voice.name.normalize('NFD').replace(/\p{M}/gu, '')));
+  return microsoftMaria ?? preferred.find(isBrazilian) ?? preferred[0]
+    ?? portuguese.find(isBrazilian) ?? portuguese[0];
+}
+
+function stopSpeaking() {
+  if (!activeSpeech) return;
+  activeSpeech = undefined;
+  speechStarted = false;
+  avatarFace.endSpeech();
+  refreshAvatar();
+  speech.cancel();
+  voicePreview.textContent = 'Ouvir Iris';
+  if (status.dataset.state === 'speaking') showReady();
+}
+
+function speak(text) {
+  stopSpeaking();
+  const voice = supportsVoice ? getPortugueseVoice() : undefined;
+  if (!voice) {
+    setStatus('unavailable', 'Voz local em português indisponível', 6500);
+    return;
+  }
+
+  const spokenText = text.replace(/\b(\d{1,2}):(\d{2})\b/g, (_, hours, minutes) => {
+    const hour = Number(hours);
+    const minute = Number(minutes);
+    const time = hour + ' ' + (hour === 1 ? 'hora' : 'horas');
+    return minute ? time + ' e ' + minute + ' ' + (minute === 1 ? 'minuto' : 'minutos') : time;
+  });
+  const utterance = new window.SpeechSynthesisUtterance(spokenText);
+  utterance.voice = voice;
+  utterance.lang = voice.lang;
+  utterance.pitch = .8;
+  utterance.rate = .87;
+  utterance.onstart = () => {
+    if (activeSpeech !== utterance) return;
+    speechStarted = true;
+    hideAvatarUntilNextReply = false;
+    setStatus('speaking', 'Falando');
+    avatarFace.beginSpeech(utterance.text, utterance.rate);
+    refreshAvatar();
+  };
+  utterance.onboundary = (event) => {
+    if (activeSpeech === utterance && speechStarted && event.name === 'word') {
+      avatarFace.alignSpeech(event.charIndex);
+      noteCoreSpeechWord();
+    }
+  };
+  utterance.onend = utterance.onerror = (event) => {
+    if (activeSpeech !== utterance) return;
+    activeSpeech = undefined;
+    speechStarted = false;
+    avatarFace.endSpeech();
+    refreshAvatar();
+    voicePreview.textContent = 'Ouvir Iris';
+    if (event.type === 'error') setStatus('unavailable', 'Não foi possível reproduzir a voz local', 6500);
+    else if (status.dataset.state === 'speaking') showReady();
+  };
+  activeSpeech = utterance;
+  voicePreview.textContent = 'Parar voz';
+  try {
+    speech.speak(utterance);
+  } catch {
+    activeSpeech = undefined;
+    voicePreview.textContent = 'Ouvir Iris';
+    setStatus('unavailable', 'Não foi possível reproduzir a voz local', 6500);
+  }
+}
+
+if (supportsVoice) speech.getVoices();
+voicePreview.hidden = false;
+voiceToggle.hidden = !supportsVoice;
+voicePreview.addEventListener('click', () => {
+  if (activeRequest) return;
+  if (activeSpeech) stopSpeaking();
+  else speak('Olá. Eu sou a Íris. Pronta para ajudar.');
+});
+voiceToggle.addEventListener('click', () => {
+  voiceEnabled = !voiceEnabled;
+  voiceToggle.setAttribute('aria-pressed', String(voiceEnabled));
+  if (!voiceEnabled) stopSpeaking();
+});
+
+function syncControls() {
+  const busy = activeRequest !== null;
+  form.setAttribute('aria-busy', String(busy));
+  sendButton.disabled = busy;
+  voicePreview.disabled = busy;
+  for (const button of quickButtons) button.disabled = busy;
+  cancelRequest.hidden = !busy;
+}
+
+function cancelActiveRequest() {
+  generation += 1;
+  const pending = activeRequest;
+  activeRequest = null;
+  if (pending) {
+    window.clearTimeout(pending.timeout);
+    pending.controller.abort();
+  }
+  syncControls();
+  return Boolean(pending);
+}
+
+function unavailable(text) {
+  appendMessage('assistant', text);
+  setStatus('unavailable', 'IA local indisponível');
+}
+
+function responseError(code) {
+  if (code === 408 || code === 504) return 'A resposta demorou demais. Você pode tentar novamente ou usar os comandos básicos.';
+  if (code === 429 || code === 409) return 'A IA local está ocupada. Aguarde um momento e tente novamente.';
+  if (code === 400 || code === 413 || code === 422) return 'A mensagem não pôde ser enviada. Confira o texto e tente novamente.';
+  return 'Não consegui conversar com a IA local. Os comandos básicos continuam disponíveis.';
+}
+
+async function requestReply(command) {
+  const pending = { id: ++generation, controller: new AbortController(), timeout: undefined };
+  activeRequest = pending;
+  syncControls();
+  setStatus('thinking', 'Pensando…');
+  const isCurrent = () => activeRequest === pending && generation === pending.id;
+  pending.timeout = window.setTimeout(() => {
+    if (!isCurrent()) return;
+    cancelActiveRequest();
+    unavailable(responseError(504));
+  }, TIME_LIMIT);
+
+  try {
+    const response = await fetch('/api/chat', {
+      method: 'POST',
+      mode: 'same-origin',
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: [...modelHistory, { role: 'user', content: command }] }),
+      signal: pending.controller.signal
+    });
+    if (!isCurrent()) return;
+    if (!response.ok) {
+      unavailable(responseError(response.status));
+      return;
+    }
+    const result = await response.json();
+    if (!isCurrent()) return;
+    if (typeof result?.text !== 'string' || !result.text.trim()) {
+      unavailable(responseError(502));
+      return;
+    }
+    const answer = result.text.trim();
+    // The full answer is visible. Only the bounded version goes back to the model.
+    const contextAnswer = answer.slice(0, INPUT_LIMIT).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
+    modelHistory = [...modelHistory, { role: 'user', content: command }, { role: 'assistant', content: contextAnswer }]
+      .slice(-PAIR_LIMIT * 2);
+    appendMessage('assistant', answer);
+    showReady('Resposta enviada', 2100);
+    if (supportsVoice && voiceEnabled) speak(answer);
+  } catch {
+    if (isCurrent()) unavailable(responseError(503));
+  } finally {
+    if (isCurrent()) {
+      window.clearTimeout(pending.timeout);
+      activeRequest = null;
+      syncControls();
+    }
+  }
+}
+
+function submitCommand(value) {
+  const command = value.trim();
+  if (!command || activeRequest) return false;
+  if (command.length > INPUT_LIMIT) {
+    input.setAttribute('aria-invalid', 'true');
+    setStatus('unavailable', 'Use até 2.000 caracteres por mensagem', 6500);
+    input.focus({ preventScroll: true });
+    return false;
+  }
+  input.removeAttribute('aria-invalid');
+  stopSpeaking();
+  const now = new Date();
+  const reply = localReply(command, now);
+  appendMessage('user', command, now);
+  clear.disabled = false;
+  if (reply !== null) {
+    appendMessage('assistant', reply, now);
+    showReady('Resposta local enviada', 2100);
+    if (supportsVoice && voiceEnabled) speak(reply);
+  } else if (!canChat) {
+    unavailable('Neste modo, posso responder aos comandos básicos. Para conversar com a IA, abra a Íris pelo servidor local.');
+  } else {
+    void requestReply(command);
+  }
+  return true;
+}
+
+input.addEventListener('input', () => input.removeAttribute('aria-invalid'));
+
+form.addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (submitCommand(input.value)) {
+    input.value = '';
+    input.focus({ preventScroll: true });
+  }
+});
+
+for (const button of quickButtons) {
+  button.addEventListener('click', () => submitCommand(button.dataset.command));
+}
+
+cancelRequest.addEventListener('click', () => {
+  if (!cancelActiveRequest()) return;
+  stopSpeaking();
+  showReady('Resposta cancelada', 3000);
+  input.focus({ preventScroll: true });
+});
+
+function clearConversation() {
+  cancelActiveRequest();
+  stopSpeaking();
+  modelHistory = [];
+  messages.replaceChildren(welcome.cloneNode(true));
+  input.value = '';
+  input.removeAttribute('aria-invalid');
+  showReady();
+  clear.disabled = true;
+}
+
+clear.addEventListener('click', () => {
+  clearConversation();
+  showReady('Conversa limpa', 3000);
+  input.focus({ preventScroll: true });
+});
+
+// Do not retain a conversation in the browser's in-memory back/forward page cache.
+window.addEventListener('pagehide', clearConversation);
+showReady();
+syncControls();
+
+
+updateClock();
+window.setInterval(updateClock, 1000);
+
+const agendaDate = document.querySelector('#agenda-date');
+const agendaDateDisplay = document.querySelector('#agenda-date-display');
+const agendaWeekday = document.querySelector('#agenda-weekday');
+const agendaEvents = document.querySelector('#agenda-events');
+const weekdayFormat = new Intl.DateTimeFormat('pt-BR', { weekday: 'long', timeZone: 'UTC' });
+const agendaFormat = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeZone: 'UTC' });
+const calendarDateFormat = new Intl.DateTimeFormat('sv-SE');
+
+function renderAgenda() {
+  const selected = agendaDate.valueAsDate;
+  if (!selected) return;
+
+  agendaDateDisplay.dateTime = agendaDate.value;
+  agendaDateDisplay.textContent = agendaFormat.format(selected);
+  agendaWeekday.textContent = weekdayFormat.format(selected);
+  const events = demoAgenda.get(agendaDate.value) ?? [];
+  if (!events.length) {
+    const empty = document.createElement('p');
+    empty.className = 'empty';
+    empty.textContent = 'Nenhum compromisso neste dia.';
+    agendaEvents.replaceChildren(empty);
+    return;
+  }
+
+  const list = document.createElement('ul');
+  list.className = 'events';
+  for (const [time, title, description] of events) {
+    const item = document.createElement('li');
+    const start = document.createElement('time');
+    start.dateTime = `${agendaDate.value}T${time}`;
+    start.textContent = time;
+    const details = document.createElement('div');
+    const name = document.createElement('strong');
+    name.textContent = title;
+    const subtitle = document.createElement('small');
+    subtitle.textContent = description;
+    details.append(name, subtitle);
+    item.append(start, details);
+    list.append(item);
+  }
+  agendaEvents.replaceChildren(list);
+}
+
+const agendaStart = new Date();
+const agendaTomorrow = new Date(agendaStart);
+agendaTomorrow.setDate(agendaTomorrow.getDate() + 1);
+const demoAgenda = new Map([
+  [calendarDateFormat.format(agendaStart), [
+    ['09:30', 'Planejamento da semana', 'Revisar prioridades'],
+    ['14:00', 'Revisão do painel Iris', 'Conferir a interface'],
+    ['17:30', 'Sessão de estudos', 'Leitura e anotações'],
+  ]],
+  [calendarDateFormat.format(agendaTomorrow), [
+    ['10:00', 'Organizar materiais', 'Separar referências para o estudo'],
+  ]],
+]);
+
+function showToday() {
+  agendaDate.value = calendarDateFormat.format(new Date());
+  renderAgenda();
+}
+
+function navigateAgenda(days) {
+  const selected = agendaDate.valueAsDate;
+  if (!selected) {
+    showToday();
+    return;
+  }
+  selected.setUTCDate(selected.getUTCDate() + days);
+  if (selected.getUTCFullYear() < 1) return;
+  agendaDate.valueAsDate = selected;
+  renderAgenda();
+}
+
+document.querySelector('#previous-day').addEventListener('click', () => navigateAgenda(-1));
+document.querySelector('#next-day').addEventListener('click', () => navigateAgenda(1));
+document.querySelector('#agenda-today').addEventListener('click', showToday);
+agendaDate.addEventListener('change', () => {
+  if (agendaDate.valueAsDate) renderAgenda();
+  else showToday();
+});
+showToday();
+
+const emailDialog = document.querySelector('#email-dialog');
+const emailButtons = [...document.querySelectorAll('[data-email]')];
+const inboxCount = document.querySelector('#inbox-count');
+const emailBodies = [
+  'A equipe reuniu os pontos para revisar na proposta. Confira as prioridades antes da próxima reunião.',
+  'Os materiais para a próxima sessão de estudos estão organizados. Comece pela leitura e anote as dúvidas para conversar com o grupo.',
+];
+
+for (const button of emailButtons) {
+  button.addEventListener('click', () => {
+    emailDialog.querySelector('#email-subject').textContent = button.querySelector('strong').textContent;
+    emailDialog.querySelector('#email-sender').textContent = button.querySelector('small').textContent;
+    emailDialog.querySelector('#email-body').textContent = emailBodies[button.dataset.email];
+    emailDialog.showModal();
+    button.classList.add('read');
+    const unread = emailButtons.filter((entry) => !entry.classList.contains('read')).length;
+    inboxCount.textContent = unread === 1 ? '1 não lido' : `${unread} não lidos`;
+  });
+}
+
+const canvas = document.querySelector('#core');
+const context = canvas.getContext('2d');
+const motionButton = document.querySelector('#core-motion');
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const fullTurn = 2 * Math.PI;
+const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+const pointCount = 900;
+const particleColors = Array.from({ length: 16 }, (_, index) => `rgba(255, 177, 109, ${.15 + index * .052})`);
+const particles = Array.from({ length: pointCount }, (_, index) => {
+  const y = 1 - 2 * (index + .5) / pointCount;
+  const radius = Math.sqrt(1 - y * y);
+  const angle = index * goldenAngle;
+  return [Math.cos(angle) * radius, y, Math.sin(angle) * radius];
+});
+
+const mutedParticleColors = Array.from({ length: 16 }, (_, index) => 'rgba(197, 176, 164, ' + (.13 + index * .034) + ')');
+let animationTime = 0;
+let frameId = 0;
+let lastFrame = 0;
+let visualStateSince = 0;
+let lastWordAt = -Infinity;
+
+function arc(radius, start, end, color, width = 1) {
+  context.beginPath();
+  context.arc(0, 0, radius, start, end);
+  context.strokeStyle = color;
+  context.lineWidth = width;
+  context.stroke();
+}
+
+function dot(angle, radius, size, color) {
+  context.beginPath();
+  context.arc(Math.cos(angle) * radius, Math.sin(angle) * radius, size, 0, fullTurn);
+  context.fillStyle = color;
+  context.fill();
+}
+
+function drawRing(muted) {
+  const field = context.createRadialGradient(0, 0, 6, 0, 0, 222);
+  field.addColorStop(0, muted ? '#7f625d21' : '#ff69293b');
+  field.addColorStop(.58, muted ? '#7f625d0a' : '#e8562012');
+  field.addColorStop(.84, muted ? '#80747517' : '#e856202a');
+  field.addColorStop(1, '#e8562000');
+  context.fillStyle = field;
+  context.fillRect(-245, -245, 490, 490);
+
+  arc(219, 0, fullTurn, muted ? '#93807b42' : '#ff7d3544', 1);
+  arc(180, 0, fullTurn, muted ? '#93807b46' : '#ff7d353a', 1);
+
+  for (let index = 0; index < 4; index += 1) {
+    const angle = -Math.PI / 2 + index * Math.PI / 2;
+    if (muted) {
+      // Wider gaps and thin, still segments make this more than a color change.
+      arc(196, angle - .27, angle + .27, '#b09e976a', 8);
+      arc(203, angle - .26, angle + .26, '#b8a8a278', 1.5);
+      arc(214, angle - .44, angle + .44, '#a18b8350', 1.5);
+      continue;
+    }
+    arc(196, angle - .44, angle + .44, '#ff691f39', 37);
+    arc(196, angle - .43, angle + .43, '#ff7f36', 19);
+    arc(203, angle - .43, angle + .43, '#ffc193', 2.5);
+    arc(187, angle - .43, angle + .43, '#ffbd827f', 1.4);
+    arc(214, angle - .57, angle + .56, '#ffaf75d4', 2);
+    arc(225, angle - .58, angle + .7, '#ff803e9e', 1.5);
+    arc(196, angle + .53, angle + .97, '#ff925a94', 2.4);
+  }
+
+  for (let index = 0; index < 44; index += 1) {
+    const marker = index % 11 === 0;
+    if (muted && !marker && index % 2 !== 0) continue;
+    dot(index * fullTurn / 44, 164, marker ? 3.6 : 1.65,
+      muted ? (marker ? '#baaaa4b8' : '#a288806d') : (marker ? '#ffc095' : '#ff95569e'));
+  }
+}
+
+function drawSphere(angle, muted) {
+  const sine = Math.sin(angle);
+  const cosine = Math.cos(angle);
+  const radius = 128;
+  const colors = muted ? mutedParticleColors : particleColors;
+  for (const [x, y, z] of particles) {
+    const rotatedX = x * cosine - z * sine;
+    const rotatedZ = x * sine + z * cosine;
+    const tiltedY = y * .92 - rotatedZ * .392;
+    const depth = y * .392 + rotatedZ * .92;
+    const size = 1.15 + (depth + 1) * .66;
+    context.fillStyle = colors[Math.round((depth + 1) * 7.5)];
+    context.fillRect(rotatedX * radius - size / 2, tiltedY * radius - size / 2, size, size);
+  }
+}
+
+function drawThinkingOrbit(elapsed, moving) {
+  const angle = -Math.PI * .35 + (moving ? elapsed / 3500 * fullTurn : 0);
+  const strength = moving ? .68 + .24 * (1 + Math.sin(elapsed * .0034)) / 2 : .85;
+  context.save();
+  context.lineCap = 'round';
+  arc(234, 0, fullTurn, '#ffd0a64d', 1);
+  for (const offset of [0, Math.PI]) {
+    const tip = angle + offset;
+    arc(234, tip - 1.06, tip, 'rgba(255, 137, 71, ' + (strength * .23) + ')', 8);
+    arc(234, tip - .92, tip, 'rgba(255, 207, 160, ' + strength + ')', 2.2);
+    arc(234, tip - .25, tip, '#ffe2bd', 3.4);
+    dot(tip, 234, 3.2, '#fff0d5');
+  }
+  context.restore();
+}
+
+function drawSpeakingRings(elapsed, moving) {
+  const voiceImpulse = moving ? Math.max(0, 1 - (animationTime - lastWordAt) / 360) : 0;
+  // Corrections from local speech word boundaries supplement a slow fallback rhythm.
+  const breath = moving ? Math.sin(elapsed / 910 * Math.PI) ** 2 : .55;
+  const emphasis = Math.min(1, .2 + .5 * breath + .6 * voiceImpulse);
+  const sweep = moving ? (elapsed % 1080) / 1080 : .63;
+  context.save();
+  context.lineCap = 'round';
+  arc(138 + sweep * 9, 0, fullTurn, 'rgba(255, 158, 105, ' + (.3 + emphasis * .42) + ')', 3);
+  arc(154 + sweep * 5, 0, fullTurn, 'rgba(255, 217, 173, ' + (.49 + emphasis * .35) + ')', 1.8);
+  arc(232, 0, fullTurn, 'rgba(255, 155, 100, ' + (.18 + emphasis * .23) + ')', 1);
+  for (let index = 0; index < 8; index += 1) {
+    const angle = index * fullTurn / 8 - Math.PI / 8;
+    const width = .08 + emphasis * .11;
+    arc(232, angle - width, angle + width, 'rgba(255, 172, 124, ' + (.47 + emphasis * .44) + ')', 2.1 + emphasis * 1.7);
+  }
+  context.restore();
+}
+
+function renderCore() {
+  const size = Math.round(canvas.clientWidth * Math.min(window.devicePixelRatio || 1, 2));
+  if (!size) return;
+  if (canvas.width !== size || canvas.height !== size) {
+    canvas.width = size;
+    canvas.height = size;
+  }
+  const state = coreVisual.dataset.state;
+  const muted = state === 'unavailable';
+  const moving = frameId !== 0 && !muted;
+  const elapsed = Math.max(0, animationTime - visualStateSince);
+  context.setTransform(1, 0, 0, 1, 0, 0);
+  context.clearRect(0, 0, size, size);
+  context.setTransform(size / 500, 0, 0, size / 500, size / 2, size / 2);
+  drawRing(muted);
+  drawSphere(muted ? .62 : (.62 + animationTime * .00044) % fullTurn, muted);
+  if (state === 'thinking') drawThinkingOrbit(elapsed, moving);
+  if (state === 'speaking') drawSpeakingRings(elapsed, moving);
+}
+
+function animateScene(now) {
+  if (now - lastFrame >= 30) {
+    animationTime += Math.min(now - lastFrame, 60);
+    lastFrame = now;
+    if (coreVisual.classList.contains('is-avatar-visible')) avatarFace.draw(now);
+    else if (coreVisual.dataset.state !== 'unavailable') renderCore();
+    renderBackdrop(animationTime);
+  }
+  frameId = window.requestAnimationFrame(animateScene);
+}
+
+function setSceneMotion(running) {
+  window.cancelAnimationFrame(frameId);
+  frameId = 0;
+  motionButton.textContent = running ? 'Ⅱ' : '▶';
+  motionButton.title = running ? 'Pausar animações' : 'Retomar animações';
+  motionButton.setAttribute('aria-label', motionButton.title);
+  coreVisual.parentElement.classList.toggle('motion-enabled', running);
+  if (!running) avatarFace.reset();
+  if (running) {
+    lastFrame = performance.now();
+    frameId = window.requestAnimationFrame(animateScene);
+  }
+  renderCore();
+}
+
+if (context) {
+  refreshCoreFrame = () => {
+    visualStateSince = animationTime;
+    lastWordAt = coreVisual.dataset.state === 'speaking' ? animationTime : -Infinity;
+    renderCore();
+  };
+  noteCoreSpeechWord = () => { lastWordAt = animationTime; };
+  window.addEventListener('resize', renderCore);
+  motionButton.hidden = false;
+  motionButton.addEventListener('click', () => setSceneMotion(!frameId));
+  reducedMotion.addEventListener('change', () => setSceneMotion(!reducedMotion.matches));
+  setSceneMotion(!reducedMotion.matches);
+}
