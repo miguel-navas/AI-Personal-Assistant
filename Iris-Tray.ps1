@@ -7,7 +7,9 @@
         $target = Join-Path $PSHOME 'pwsh.exe'
         $arguments = '-NoProfile -STA -WindowStyle Hidden -File "{0}" -Tray' -f $Launcher
         $exists = [IO.File]::Exists($path)
-        $owned = $exists -and $shortcut.TargetPath -eq $target -and $shortcut.Arguments -eq $arguments
+        # Os argumentos carregam o caminho completo do launcher; o alvo pode ser
+        # qualquer pwsh.exe (cache do Codex hoje, instalação estável amanhã).
+        $owned = $exists -and [IO.Path]::GetFileName($shortcut.TargetPath) -eq 'pwsh.exe' -and $shortcut.Arguments -eq $arguments
         return [pscustomobject] @{ Exists = $exists; Owned = $owned; Path = $path; Shortcut = $shortcut; Target = $target; Arguments = $arguments }
     } finally {
         [void] [Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
@@ -19,11 +21,11 @@ function Set-IrisStartup([string] $Folder, [string] $Launcher, [bool] $Enabled) 
     if ($entry.Exists -and -not $entry.Owned) {
         throw 'Já existe um atalho com esse nome que não pertence a esta instalação da Íris.'
     }
-    if ($Enabled -and -not $entry.Exists) {
+    if ($Enabled -and (-not $entry.Exists -or $entry.Shortcut.TargetPath -ne $entry.Target)) {
         $entry.Shortcut.TargetPath = $entry.Target
         $entry.Shortcut.Arguments = $entry.Arguments
         $entry.Shortcut.WorkingDirectory = Split-Path -Parent $Launcher
-        $entry.Shortcut.Description = 'Abrir a Íris na área de notificação, sem ativar o microfone.'
+        $entry.Shortcut.Description = 'Abrir a Íris na área de notificação.'
         $entry.Shortcut.WindowStyle = 7
         $entry.Shortcut.Save()
     } elseif (-not $Enabled -and $entry.Owned) {
@@ -52,7 +54,14 @@ function New-IrisTray([string] $Launcher) {
     $icon.ContextMenuStrip = $menu
     $icon.add_DoubleClick({ $state.Open = $true }.GetNewClosure())
     $icon.Visible = $true
-    return [pscustomobject] @{ Icon = $icon; Menu = $menu; Startup = $startup; Wake = $wake; Armed = $false; Listener = $null; NextCheck = 0L; State = $state; Folder = $folder; Launcher = $Launcher }
+    $tray = [pscustomobject] @{ Icon = $icon; Menu = $menu; Startup = $startup; Wake = $wake; Armed = $false; Listener = $null; NextCheck = 0L; RetryAt = 0L; BackoffStep = 0; FailureBalloonShown = $false; State = $state; Folder = $folder; Launcher = $Launcher }
+    # A escuta nasce como o usuário deixou; sem config, nasce ativada.
+    if ($wake.Enabled -and (Get-IrisWakeArmedConfig)) {
+        Set-IrisTrayWakeState $tray $true $false
+    } else {
+        $icon.Text = 'Íris: chamado em segundo plano pausado'
+    }
+    return $tray
 }
 
 function Get-IrisDesktopPath {
@@ -79,6 +88,46 @@ function Test-IrisWindowInBackground {
     return @($windows | Where-Object { -not [IrisLocal.WindowState]::IsIconic($_.MainWindowHandle) }).Count -eq 0
 }
 
+function Get-IrisWakeConfigPath {
+    Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'IrisDesktop\wake-config.json'
+}
+
+function Get-IrisWakeArmedConfig {
+    try {
+        $path = Get-IrisWakeConfigPath
+        if ([IO.File]::Exists($path)) {
+            $config = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+            if ($null -ne $config.armed) { return [bool] $config.armed }
+        }
+    } catch {
+        # Config ilegível não pode impedir a bandeja de subir.
+    }
+    return $true
+}
+
+function Set-IrisWakeArmedConfig([bool] $Enabled) {
+    try {
+        $path = Get-IrisWakeConfigPath
+        [void] [IO.Directory]::CreateDirectory((Split-Path -Parent $path))
+        $json = @{ armed = $Enabled } | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText($path, $json, [Text.UTF8Encoding]::new($false))
+    } catch {
+        # Persistir é melhor esforço; a escolha vale para esta sessão.
+    }
+}
+
+function Register-IrisWakeRetry($Tray, [string] $Code) {
+    # Erro transitório não desarma: agenda nova tentativa com espera crescente.
+    if ($Code -eq 'RESULT_UserCanceled') {
+        $delay = 60000
+    } else {
+        $delays = @(2000, 5000, 15000, 30000, 60000)
+        $delay = $delays[[Math]::Min($Tray.BackoffStep, $delays.Count - 1)]
+        $Tray.BackoffStep++
+    }
+    $Tray.RetryAt = [Environment]::TickCount64 + $delay
+}
+
 function Stop-IrisTrayWake($Tray) {
     if (-not $Tray.Listener) { return }
     $listener = $Tray.Listener
@@ -86,14 +135,19 @@ function Stop-IrisTrayWake($Tray) {
     Stop-IrisNativeWake $listener
 }
 
-function Set-IrisTrayWakeState($Tray, [bool] $Enabled) {
+function Set-IrisTrayWakeState($Tray, [bool] $Enabled, [bool] $Persist = $true) {
     $Tray.Armed = $Enabled
-    if (-not $Enabled) {
+    if ($Enabled) {
+        $Tray.RetryAt = 0L
+        $Tray.BackoffStep = 0
+        $Tray.FailureBalloonShown = $false
+    } else {
         try { Stop-IrisTrayWake $Tray } catch { Set-IrisNativeWakeDiagnostic 'STOP_FAILED' }
     }
+    if ($Persist) { Set-IrisWakeArmedConfig $Enabled }
     $Tray.Wake.Checked = $Enabled
     $Tray.Wake.Text = if ($Enabled) { 'Pausar chamado em segundo plano' } else { 'Ativar chamado em segundo plano' }
-    $Tray.Icon.Text = if ($Enabled) { 'Íris: chamado em segundo plano ativado' } else { 'Íris' }
+    $Tray.Icon.Text = if ($Enabled) { 'Íris: ouvindo chamado em segundo plano' } else { 'Íris: chamado em segundo plano pausado' }
 }
 
 function Update-IrisTray($Tray) {
@@ -112,6 +166,7 @@ function Update-IrisTray($Tray) {
         if ($Tray.State.Open) {
             $Tray.State.Open = $false
             try { Stop-IrisTrayWake $Tray } catch { Set-IrisNativeWakeDiagnostic 'STOP_FAILED' }
+            $Tray.RetryAt = 0L
             $Tray.NextCheck = [Environment]::TickCount64 + 3000
             Open-IrisWindow
         }
@@ -120,23 +175,35 @@ function Update-IrisTray($Tray) {
         try {
             if (-not (Test-IrisWindowInBackground)) { Stop-IrisTrayWake $Tray; return }
             if (-not $Tray.Listener) {
+                if ([Environment]::TickCount64 -lt $Tray.RetryAt) { return }
                 $Tray.Listener = New-IrisNativeWake
                 return
             }
             if (Get-IrisNativeWakeTriggered $Tray.Listener) {
                 Stop-IrisTrayWake $Tray
+                $Tray.BackoffStep = 0
+                $Tray.FailureBalloonShown = $false
                 $Tray.NextCheck = [Environment]::TickCount64 + 3000
                 Open-IrisWindow
             } elseif (-not $Tray.Listener.Process) {
-                Set-IrisTrayWakeState $Tray $false
+                # PAUSE (tela bloqueada) ou fim de sessão: continua armado.
+                $Tray.Listener = $null
+                Register-IrisWakeRetry $Tray 'SESSION_PAUSED'
+            } elseif ($Tray.Listener.Ready) {
+                $Tray.BackoffStep = 0
+                $Tray.FailureBalloonShown = $false
             }
         } catch {
             $code = $_.Exception.Data['IrisWakeCode']
             if (-not $code) { $code = 'TRAY_WAKE_FAILED' }
             $message = if ($_.Exception.Data['IrisWakeCode']) { $_.Exception.Message } else { 'Chamado em segundo plano indisponivel. A Iris ainda pode ser aberta normalmente.' }
             Set-IrisNativeWakeDiagnostic $code
-            Set-IrisTrayWakeState $Tray $false
-            $Tray.Icon.ShowBalloonTip(4500, 'Iris', $message, [Windows.Forms.ToolTipIcon]::Warning)
+            try { Stop-IrisTrayWake $Tray } catch { Set-IrisNativeWakeDiagnostic 'STOP_FAILED' }
+            Register-IrisWakeRetry $Tray $code
+            if (-not $Tray.FailureBalloonShown) {
+                $Tray.FailureBalloonShown = $true
+                $Tray.Icon.ShowBalloonTip(4500, 'Iris', $message, [Windows.Forms.ToolTipIcon]::Warning)
+            }
         }
     } catch {
         [void] [Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Íris')

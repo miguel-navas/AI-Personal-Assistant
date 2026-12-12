@@ -10,6 +10,7 @@ using Windows.Media.SpeechRecognition;
 internal static class IrisNativeWake
 {
     private const string WakeWord = "\u00CDris";
+    private static readonly string[] WakePhrases = { WakeWord, "Iris", "Ei \u00CDris", "Ei Iris" };
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
@@ -43,7 +44,8 @@ internal static class IrisNativeWake
 
         // Runs without constructing a recognizer or opening any audio endpoint.
         if (args[0] == "--self-test")
-            return IsWakeWord("I\u0301RIS") && !IsWakeWord("Pires") && !IsWakeWord("arco-\u00EDris") &&
+            return IsWakeWord("I\u0301RIS") && IsWakeWord("Iris") && IsWakeWord("Ei \u00CDris") &&
+                IsWakeWord("ei iris") && !IsWakeWord("Pires") && !IsWakeWord("arco-\u00EDris") &&
                 !IsWakeWord(null) && !IsWakeWord("Iris Maria") ? 0 : 1;
 
         try
@@ -54,7 +56,9 @@ internal static class IrisNativeWake
         {
             // The protocol never includes audio, transcripts or account details.
             var source = error.GetBaseException();
-            Console.WriteLine("ERROR HRESULT_" + unchecked((uint)source.HResult).ToString("X8"));
+            var code = "HRESULT_" + unchecked((uint)source.HResult).ToString("X8");
+            LogWake(code, null);
+            Console.WriteLine("ERROR " + code);
             return 1;
         }
     }
@@ -68,15 +72,63 @@ internal static class IrisNativeWake
         return (Task<T>)ConvertOperation.MakeGenericMethod(typeof(T)).Invoke(null, new[] { operation });
     }
 
+    private static string NormalizeWakeText(string text)
+    {
+        if (text == null)
+            return null;
+        var decomposed = text.Trim().Normalize(NormalizationForm.FormD);
+        var builder = new StringBuilder(decomposed.Length);
+        var pendingSpace = false;
+        foreach (var character in decomposed)
+        {
+            // Accent marks are dropped so "Iris" and "\u00CDris" match the same way.
+            if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(character) ==
+                System.Globalization.UnicodeCategory.NonSpacingMark)
+                continue;
+            if (Char.IsWhiteSpace(character))
+            {
+                pendingSpace = builder.Length > 0;
+                continue;
+            }
+            if (pendingSpace)
+            {
+                builder.Append(' ');
+                pendingSpace = false;
+            }
+            builder.Append(Char.ToLowerInvariant(character));
+        }
+        return builder.ToString();
+    }
+
     private static bool IsWakeWord(string text)
     {
-        return String.Equals(text == null ? null : text.Trim().Normalize(), WakeWord, StringComparison.OrdinalIgnoreCase);
+        var normalized = NormalizeWakeText(text);
+        return normalized == "iris" || normalized == "ei iris";
+    }
+
+    private static void LogWake(string code, string confidence)
+    {
+        // Counters only: result code and confidence level, never transcript or audio.
+        try
+        {
+            var dir = System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IrisDesktop");
+            System.IO.Directory.CreateDirectory(dir);
+            var line = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss") + " " + code + " " +
+                (confidence ?? "-") + Environment.NewLine;
+            System.IO.File.AppendAllText(System.IO.Path.Combine(dir, "wake-log.txt"), line, Encoding.ASCII);
+        }
+        catch
+        {
+            // Logging must never break listening.
+        }
     }
 
     private static async Task<int> RunAsync()
     {
         if (!IsUnlockedDesktop())
         {
+            LogWake("PAUSE", null);
             Console.WriteLine("PAUSE");
             return 0;
         }
@@ -85,13 +137,14 @@ internal static class IrisNativeWake
 
         using (var recognizer = new SpeechRecognizer(new Language("pt-BR")))
         {
-            recognizer.Constraints.Add(new SpeechRecognitionListConstraint(new[] { WakeWord }));
+            recognizer.Constraints.Add(new SpeechRecognitionListConstraint(WakePhrases));
             var compilation = await AsTask<SpeechRecognitionCompilationResult>(recognizer.CompileConstraintsAsync());
             if (compilation.Status != SpeechRecognitionResultStatus.Success)
                 return Fail("GRAMMAR_" + compilation.Status);
 
             if (!IsUnlockedDesktop())
             {
+                LogWake("PAUSE", null);
                 Console.WriteLine("PAUSE");
                 return 0;
             }
@@ -110,6 +163,7 @@ internal static class IrisNativeWake
                     await Task.WhenAny(recognition, stop, Task.Delay(250));
                     if (!recognition.IsCompleted && !stop.IsCompleted)
                     {
+                        LogWake("READY", null);
                         Console.WriteLine("READY");
                         activated = true;
                     }
@@ -121,19 +175,25 @@ internal static class IrisNativeWake
                 {
                     operation.Cancel();
                     if (!stop.IsCompleted)
+                    {
+                        LogWake("PAUSE", null);
                         Console.WriteLine("PAUSE");
+                    }
                     return 0;
                 }
 
                 var result = await recognition;
+                LogWake("RESULT_" + result.Status, result.Confidence.ToString());
                 if (result.Status != SpeechRecognitionResultStatus.MicrophoneUnavailable)
                     deviceRetries = 0;
                 switch (result.Status)
                 {
                     case SpeechRecognitionResultStatus.Success:
-                        if (result.Confidence == SpeechRecognitionConfidence.High &&
+                        if ((result.Confidence == SpeechRecognitionConfidence.High ||
+                                result.Confidence == SpeechRecognitionConfidence.Medium) &&
                             IsWakeWord(result.Text))
                         {
+                            LogWake("WAKE", result.Confidence.ToString());
                             // Disposal happens before signaling the tray.
                             goto Wake;
                         }
@@ -154,7 +214,10 @@ internal static class IrisNativeWake
                 await Task.WhenAny(Task.Delay(150), stop);
             }
             if (!stop.IsCompleted)
+            {
+                LogWake("PAUSE", null);
                 Console.WriteLine("PAUSE");
+            }
             return 0;
         }
 
@@ -165,6 +228,7 @@ internal static class IrisNativeWake
 
     private static int Fail(string code)
     {
+        LogWake(code, null);
         Console.WriteLine("ERROR " + code);
         return 1;
     }

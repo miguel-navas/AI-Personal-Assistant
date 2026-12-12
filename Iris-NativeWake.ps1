@@ -35,7 +35,7 @@ function Start-IrisNativeWakeProcess {
     $info.RedirectStandardOutput = $true
     $info.ArgumentList.Add('--listen')
     $process = [Diagnostics.Process]::Start($info)
-    $listener = [pscustomobject] @{ Process = $process; NextLine = $null }
+    $listener = [pscustomobject] @{ Process = $process; NextLine = $null; Ready = $false }
     try {
         # The operational listener does not block the tray UI waiting for the native broker.
         $listener.NextLine = $process.StandardOutput.ReadLineAsync()
@@ -56,6 +56,7 @@ function New-IrisNativeWakeFailure([string] $Code) {
         'HRESULT_80045509' { 'O Windows recusou o acesso ao reconhecimento de fala. Nenhuma configuracao de privacidade foi alterada.' }
         'HRESULT_80070005' { 'O Windows negou o acesso ao microfone para o chamado em segundo plano.' }
         'RESULT_MicrophoneUnavailable' { 'Microfone indisponivel para o chamado em segundo plano.' }
+        'RESULT_UserCanceled' { 'O Windows cancelou a escuta do chamado. Aceite o reconhecimento de fala em Configuracoes > Privacidade e seguranca > Fala e tente de novo.' }
         'NO_PORTUGUESE_GRAMMAR' { 'Reconhecimento de fala local em portugues indisponivel.' }
         default { 'O chamado em segundo plano foi interrompido.' }
     }
@@ -82,6 +83,7 @@ function Get-IrisNativeWakeTriggered($Listener) {
     $Listener.NextLine = $null
     switch ($line) {
         'READY' {
+            $Listener | Add-Member -NotePropertyName Ready -NotePropertyValue $true -Force
             Set-IrisNativeWakeDiagnostic 'LISTENING'
             $Listener.NextLine = $Listener.Process.StandardOutput.ReadLineAsync()
             return $false
