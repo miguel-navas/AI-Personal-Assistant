@@ -9,7 +9,11 @@
   <link rel="stylesheet" href="styles.css">
   <script src="background.js" defer></script>
   <script src="avatar.js" defer></script>
+  <script src="voice-input.js" defer></script>
   <script src="app.js" defer></script>
+  <link rel="stylesheet" href="weather-panel.css">
+  <script src="weather-panel.js" defer></script>
+  <script src="usage-panel.js" defer></script>
 </head>
 <body>
   <canvas id="backdrop" aria-hidden="true"></canvas>
@@ -48,10 +52,12 @@
             <div class="activity-actions">
               <button id="voice-preview" class="text-button" type="button" hidden>Ouvir Iris</button>
               <button id="voice-toggle" class="text-button" type="button" aria-pressed="true" title="Ler as respostas em voz alta" hidden>Voz</button>
+              <button id="voice-wake" class="text-button" type="button" aria-pressed="false" hidden>Chamar por voz</button>
               <button id="cancel-request" class="text-button cancel-request" type="button" aria-controls="messages" hidden>Cancelar</button>
               <button id="clear" class="text-button" type="button" aria-controls="messages" aria-label="Limpar conversa" disabled>Limpar</button>
             </div>
           </header>
+          <p id="voice-wake-indicator" class="voice-wake-indicator" role="status" hidden></p>
           <div id="messages" class="messages" role="log" aria-label="Mensagens da conversa" tabindex="0">
             <article class="message assistant">
               <div class="message-meta"><strong>Iris</strong></div>
@@ -62,6 +68,7 @@
         <form id="command-form" method="post" autocomplete="off">
           <span class="prompt" aria-hidden="true">❯</span>
           <input id="command" aria-label="Sua mensagem" placeholder="Digite uma mensagem ou comando…" required>
+          <button id="microphone" class="text-button microphone" type="button" aria-pressed="false" hidden>Falar</button>
           <button class="send" aria-label="Enviar mensagem" type="submit">Enviar</button>
         </form>
         <div class="quick" aria-label="Comandos rápidos">
@@ -88,10 +95,10 @@
         <h2 id="agenda-title"><span class="module-icon" aria-hidden="true">▦</span> Compromissos</h2>
         <div class="date-nav">
           <button id="previous-day" type="button" aria-label="Dia anterior">‹</button>
-          <div class="date-field">
-            <input id="agenda-date" type="date" aria-label="Data dos compromissos" required>
-            <time id="agenda-date-display" aria-hidden="true"></time>
-          </div>
+          <button id="agenda-date-open" type="button" aria-label="Escolher data dos compromissos" aria-haspopup="dialog" aria-controls="agenda-calendar">
+            <time id="agenda-date-display"></time>
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-13 5h2m4 0h2"/></svg>
+          </button>
           <button id="next-day" type="button" aria-label="Próximo dia">›</button>
         </div>
         <div class="agenda-meta"><p id="agenda-weekday"></p><button id="agenda-today" class="text-button" type="button">Hoje</button></div>
@@ -129,8 +136,52 @@
           </li>
         </ul>
       </section>
+      <section class="module ai-usage" id="ai-usage" aria-labelledby="usage-title" hidden>
+        <header class="module-heading">
+          <h2 id="usage-title"><span class="module-icon" aria-hidden="true">◈</span> Uso de IA</h2>
+          <button class="text-button" id="usage-refresh" type="button">Consultar</button>
+        </header>
+        <div class="usage-grid">
+          <div class="usage-provider">
+            <strong>ChatGPT / Codex</strong>
+            <div id="usage-chatgpt"><small>Consultando…</small></div>
+            <a href="https://chatgpt.com/codex/settings/usage" target="_blank" rel="noopener noreferrer">Painel oficial</a>
+          </div>
+          <div class="usage-provider">
+            <strong>Claude</strong>
+            <div id="usage-claude"><small>Consultando…</small></div>
+            <a href="https://claude.ai/settings/usage" target="_blank" rel="noopener noreferrer">Painel oficial</a>
+          </div>
+        </div>
+        <p id="usage-update" role="status"></p>
+      </section>
     </div>
   </main>
+
+  <dialog id="agenda-calendar" class="module agenda-calendar" aria-labelledby="calendar-title">
+    <header class="module-heading calendar-heading">
+      <h2 id="calendar-title"><span class="module-icon" aria-hidden="true">▦</span> Calendário</h2>
+      <form method="dialog"><button class="calendar-control" type="submit" aria-label="Fechar calendário">×</button></form>
+    </header>
+    <div class="calendar-month-nav">
+      <button class="calendar-control" id="calendar-prev" type="button" aria-label="Mês anterior">‹</button>
+      <p id="calendar-month" aria-live="polite"></p>
+      <button class="calendar-control" id="calendar-next" type="button" aria-label="Próximo mês">›</button>
+    </div>
+    <div class="calendar-grid" role="grid" aria-labelledby="calendar-month">
+      <div class="calendar-row calendar-weekdays" role="row">
+        <span role="columnheader" aria-label="Domingo">Dom</span><span role="columnheader" aria-label="Segunda-feira">Seg</span>
+        <span role="columnheader" aria-label="Terça-feira">Ter</span><span role="columnheader" aria-label="Quarta-feira">Qua</span>
+        <span role="columnheader" aria-label="Quinta-feira">Qui</span><span role="columnheader" aria-label="Sexta-feira">Sex</span>
+        <span role="columnheader" aria-label="Sábado">Sáb</span>
+      </div>
+      <div id="calendar-days" role="rowgroup"></div>
+    </div>
+    <footer class="calendar-footer">
+      <span><i aria-hidden="true"></i> Hoje</span>
+      <button class="text-button" id="calendar-today" type="button">Ir para hoje</button>
+    </footer>
+  </dialog>
 
   <dialog id="email-dialog" class="module" aria-labelledby="email-subject">
     <form method="dialog"><button class="text-button" type="submit">Fechar</button></form>

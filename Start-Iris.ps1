@@ -1,7 +1,8 @@
-[CmdletBinding()]
-param([switch] $CheckOnly)
+﻿[CmdletBinding()]
+param([switch] $CheckOnly, [switch] $Tray)
 
 $ErrorActionPreference = 'Stop'
+if ($Tray -and $PSVersionTable.PSEdition -ne 'Core') { throw 'O modo de bandeja da Íris requer PowerShell 7 (pwsh).' }
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Este inicializador é para Windows.' }
 $server = Join-Path $PSScriptRoot 'server.mjs'
 function Resolve-Executable([string] $Name) {
@@ -183,11 +184,16 @@ function Get-OwnModelTags([Diagnostics.Process] $Process, $Client) {
     throw 'O Ollama próprio não respondeu à consulta de modelos no limite de inicialização (40 segundos).'
 }
 
+$trayView = $null
+$lease = [Threading.Mutex]::new($false, 'Local\Nivel77.Iris.Desktop')
+$hasLease = $false
 $job = $null
 $daemon = $null
 $ui = $null
 $client = $null
 try {
+    try { $hasLease = $lease.WaitOne(0) } catch [Threading.AbandonedMutexException] { $hasLease = $true }
+    if (-not $hasLease) { throw 'A Íris já está iniciando ou em execução nesta sessão.' }
     $job = [IrisLocal.ProcessGroup]::new()
     $daemon = Start-OwnProcess $job $ollama -IsOllama
     Wait-OwnLoopback $daemon 11529 40
@@ -228,12 +234,32 @@ try {
     $ui = Start-OwnProcess $job $node
     Wait-OwnLoopback $ui 43177 15
     Write-Output 'Abra http://127.0.0.1:43177/. A página indica quando o modelo estiver pronto. Para parar, pressione Ctrl+C.'
-    while (-not $ui.HasExited -and -not $daemon.HasExited) { Start-Sleep -Milliseconds 350 }
+    if ($Tray) {
+        . (Join-Path $PSScriptRoot 'Iris-Tray.ps1')
+        $wakeHelper = Join-Path $PSScriptRoot 'Iris-NativeWake.ps1'
+        if ([IO.File]::Exists($wakeHelper)) { . $wakeHelper }
+        $trayView = New-IrisTray $PSCommandPath
+    }
+    while (-not $ui.HasExited -and -not $daemon.HasExited) {
+        if ($trayView) {
+            Update-IrisTray $trayView
+            if ($trayView.State.Exit) { return }
+            Start-Sleep -Milliseconds 75
+        } else { Start-Sleep -Milliseconds 350 }
+    }
     throw 'Um dos processos próprios da Íris terminou. A sessão local será encerrada.'
 }
 finally {
+    if ($trayView) {
+        try { Stop-IrisTrayWake $trayView } catch { }
+        $trayView.Icon.Visible = $false
+        $trayView.Icon.Dispose()
+        $trayView.Menu.Dispose()
+    }
     if ($job) { $job.Dispose() }
     if ($ui) { $ui.Dispose() }
     if ($daemon) { $daemon.Dispose() }
     if ($client) { $client.Dispose() }
+    if ($hasLease) { $lease.ReleaseMutex() }
+    $lease.Dispose()
 }

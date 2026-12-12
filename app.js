@@ -72,12 +72,24 @@ const irisCalendar = (() => {
   ].map(row => row.map(Date.parse));
   const seasonPhrases = ['no outono', 'no inverno', 'na primavera', 'no verão'];
 
+  function seasonPhraseAt(instant, north = false) {
+    const year = instant.getUTCFullYear();
+    if (!Number.isInteger(year) || year < 2025 || year > 2035) return null;
+    const idx = transitions[year - 2024].findLastIndex(startsAt => Number(instant) >= startsAt);
+    return seasonPhrases[((idx < 0 ? 3 : idx) + (north ? 2 : 0)) % seasonPhrases.length];
+  }
+
+  function seasonName(instant) {
+    const value = seasonPhraseAt(instant)?.split(' ')[1];
+    return value ? value.charAt(0).toUpperCase() + value.slice(1) : null;
+  }
+
   function seasonReply(words, now) {
     const region = / no (brasil|hemis?ferio (?:sul|norte))$/.exec(words);
     if (region) words = words.slice(0, region.index);
     const north = region?.[1]?.endsWith(' norte') === true;
     const hemisphere = north ? 'norte' : 'sul';
-    const current = /^(?:em (?:que|qual) estacao(?: do ano)? (?:estamos|nos estamos)|(?:em )?que estacao(?: do ano)? (?:e hoje|e agora)|qual (?:e )?a estacao(?: do ano)?(?: atual| de hoje| agora)?|estacao (?:do ano|atual))$/.test(words);
+    const current = /^(?:em (?:que|qual) estacao(?: do ano)? (?:nos )?(?:estamos|estamo|estaos|estao)|(?:em )?que estacao(?: do ano)? (?:e hoje|e agora)|qual (?:e )?a estacao(?: do ano)?(?: atual| de hoje| agora)?|estacao (?:do ano|atual))$/.test(words);
     const dated = /^(?:qual (?:e )?a estacao(?: do ano)?|(?:em )?(?:qual|que) estacao(?: do ano)? (?:estavamos|estaremos|estamos)) em (\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(words);
     if (!current && !dated) return null;
     let instant = now;
@@ -91,24 +103,27 @@ const irisCalendar = (() => {
         return 'Essa data não é válida. Use o formato dia, mês e ano.';
       explicitLabel = new Intl.DateTimeFormat('pt-BR', {dateStyle:'long', timeZone:'America/Sao_Paulo'}).format(instant);
     }
-    const year = instant.getUTCFullYear();
-    if (!Number.isInteger(year) || year < 2025 || year > 2035)
-      return 'Meu calendário astronômico local cobre somente os anos de 2025 a 2035.';
-    const row = transitions[year - 2024];
-    const idx = row.findLastIndex(startsAt => Number(instant) >= startsAt);
-    const southernIndex = idx < 0 ? 3 : idx;
-    const phase = seasonPhrases[(southernIndex + (north ? 2 : 0)) % seasonPhrases.length];
+    const phase = seasonPhraseAt(instant, north);
+    if (phase === null) return 'Meu calendário astronômico local cobre somente os anos de 2025 a 2035.';
     return explicitLabel
       ? 'Ao meio-dia de ' + explicitLabel + ', no horário de Brasília, a estação é ' + phase.replace(/^na /, 'a ').replace(/^no /, 'o ') + ' no hemisfério ' + hemisphere + '.'
       : 'Estamos ' + phase + ', pelo calendário astronômico do hemisfério ' + hemisphere + '.';
   }
 
-  function plainModelReply(text) {
-    // Keep literal arithmetic, bullets and underscores not paired as emphasis.
-    return text.replace(/(\\?\*\\?\*|__)([^\s\r\n](?:[^\r\n]*?[^\s\r\n])?)\1/g, '$2').trim();
+  function stripEmojis(text) {
+    const emoji = /(?:[#*0-9]\uFE0F?\u20E3|[\u00A9\u00AE\u2122]\uFE0F|(?![\u00A9\u00AE\u2122])[\p{Extended_Pictographic}\p{Emoji_Presentation}])(?:[\uFE0E\uFE0F\u200D\p{Emoji_Modifier}]|[\u{E0020}-\u{E007F}])*/gu;
+    if (!emoji.test(text)) return text;
+    return text.replace(emoji, (_, at, original) => /[\p{L}\p{N}]$/u.test(original.slice(0, at)) &&
+      /^[\p{L}\p{N}]/u.test(original.slice(at + _.length)) ? ' ' : '')
+      .replace(/[^\S\r\n]{2,}/g, ' ').replace(/[ \t]+(?=[,;.!?:])/g, '').trim();
   }
 
-  return Object.freeze({seasonReply, plainModelReply});
+  function plainModelReply(text) {
+    // Keep literal arithmetic, bullets and underscores not paired as emphasis.
+    return stripEmojis(text.replace(/(\\?\*\\?\*|__)([^\s\r\n](?:[^\r\n]*?[^\s\r\n])?)\1/g, '$2')).trim();
+  }
+
+  return Object.freeze({seasonReply, seasonName, plainModelReply, stripEmojis});
 })();
 // END IRIS LOCAL CALENDAR
 
@@ -150,10 +165,11 @@ function appendMessage(role, message, now = new Date()) {
   meta.append(author, timestamp);
 
   const content = document.createElement('p');
-  content.textContent = message;
+  content.textContent = role === 'assistant' ? irisCalendar.stripEmojis(message) || 'Não há texto para exibir.' : message;
   entry.append(meta, content);
   messages.append(entry);
   messages.scrollTop = messages.scrollHeight;
+  return content;
 }
 
 let statusTimeout;
@@ -165,6 +181,8 @@ let hideAvatarUntilNextReply = false;
 let generation = 0;
 let activeRequest = null;
 let modelHistory = [];
+let agendaDay;
+let microphone;
 let refreshCoreFrame = () => {};
 let noteCoreSpeechWord = () => {};
 
@@ -221,7 +239,7 @@ async function watchModelStartup() {
       const result = await response.json();
       if (result?.state === 'ready' || result?.state === 'unavailable') {
         modelState = result.state;
-        if (!activeRequest && !activeSpeech && !previewPlaying) showReady();
+        if (!activeRequest && !activeSpeech && !previewPlaying && !microphone?.listening()) showReady();
         return;
       }
       if (result?.state !== 'loading') break;
@@ -229,7 +247,7 @@ async function watchModelStartup() {
     await new Promise(resolve => window.setTimeout(resolve, 500));
   }
   modelState = 'unavailable';
-  if (!activeRequest && !activeSpeech && !previewPlaying) showReady();
+  if (!activeRequest && !activeSpeech && !previewPlaying && !microphone?.listening()) showReady();
 }
 
 function getPortugueseVoice() {
@@ -256,6 +274,9 @@ function stopSpeaking() {
 
 function speak(text) {
   stopSpeaking();
+  text = irisCalendar.stripEmojis(text);
+  if (!text.trim()) return;
+  if (microphone?.armed()) microphone.cancel();
   const voice = supportsVoice ? getPortugueseVoice() : undefined;
   if (!voice) {
     setStatus('unavailable', 'Voz local em português indisponível', 6500);
@@ -338,6 +359,7 @@ voicePreview.addEventListener('click', async () => {
 
   const attempt = ++previewAttempt;
   previewPlaying = true;
+  if (microphone?.armed()) microphone.cancel();
   voicePreview.textContent = 'Parar voz';
   setStatus('speaking', 'Reproduzindo demonstração');
   try {
@@ -354,6 +376,7 @@ voiceToggle.addEventListener('click', () => {
 
 function syncControls() {
   const busy = activeRequest !== null;
+  microphone?.refresh();
   form.setAttribute('aria-busy', String(busy));
   sendButton.disabled = busy;
   voicePreview.disabled = busy;
@@ -368,6 +391,7 @@ function cancelActiveRequest() {
   if (pending) {
     window.clearTimeout(pending.timeout);
     pending.controller.abort();
+    pending.draft?.parentElement.remove();
   }
   syncControls();
   return Boolean(pending);
@@ -385,7 +409,80 @@ function responseError(code) {
   return 'Não consegui conversar com a IA local. Os comandos básicos continuam disponíveis.';
 }
 
-async function requestReply(command) {
+
+async function readChatStream(response, onDelta) {
+  if (!response.body) throw new Error('Resposta sem corpo');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let rest = '';
+  let text = '';
+  let done = false;
+  let size = 0;
+
+  function consume(line) {
+    if (!line.trim()) return;
+    const event = JSON.parse(line);
+    if (!event || done || Object.keys(event).length !== 1) throw new Error('Fluxo inválido');
+    if (event.done === true) { done = true; return; }
+    if (event.error === 504) throw Object.assign(new Error('Fluxo expirado'), { status: 504 });
+    if (typeof event.delta !== 'string') throw new Error('Fluxo interrompido');
+    text += event.delta;
+    if (text.length > 8000) throw new Error('Resposta longa demais');
+    onDelta(text);
+  }
+
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      size += part.value.byteLength;
+      if (size > 512 * 1024) throw new Error('Fluxo longo demais');
+      const lines = (rest + decoder.decode(part.value, { stream: true })).split('\n');
+      rest = lines.pop();
+      for (const line of lines) consume(line);
+    }
+    consume(rest + decoder.decode());
+    if (!done || !text.trim()) throw new Error('Resposta incompleta');
+    return text;
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+// BEGIN IRIS WEATHER CHAT
+function isWeatherQuestion(command) {
+  const words = command.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
+    .replace(/[?!.,]+$/, '').trim().replace(/\s+/g, ' ');
+  return /^(?:qual (?:e )?|como (?:esta|ta) )?(?:o |a )?(?:clima|tempo|temperatura|previsao do tempo)(?: agora| hoje| aqui| em santo andre){0,2}$/.test(words);
+}
+
+async function readWeatherAnswer(signal) {
+  const missing = 'Não consegui consultar o clima de Santo André agora. Tente novamente em instantes.';
+  try {
+    const response = await fetch('/api/weather/today', {
+      mode: 'same-origin', credentials: 'omit', cache: 'no-store', redirect: 'error', signal,
+    });
+    if (!response.ok) return missing;
+    const data = await response.json();
+    const { city, current, source } = data?.forecast ?? {};
+    if (data?.state !== 'ready' || source !== 'Open-Meteo' || city !== 'Santo André, SP' ||
+        !Number.isFinite(current?.temperatureC) || typeof current?.condition !== 'string') return missing;
+    const fmt = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 });
+    const condition = current.condition.toLocaleLowerCase('pt-BR');
+    const wind = Number.isFinite(current.windKmh) ? ' Vento a ' + fmt.format(current.windKmh) + ' quilômetros por hora.' : '';
+    return 'Em Santo André, a temperatura agora é de ' + fmt.format(current.temperatureC) +
+      ' graus Celsius. Condição atual: ' + condition + '.' + wind + ' Dados do Open-Meteo.';
+  } catch {
+    return missing;
+  }
+}
+// END IRIS WEATHER CHAT
+
+async function requestReply(command, weatherQuestion = false) {
+  // The continuation flag is separate from model history and never contains events.
+  const previousAgendaDay = agendaDay;
+  agendaDay = undefined;
   const pending = { id: ++generation, controller: new AbortController(), timeout: undefined };
   activeRequest = pending;
   syncControls();
@@ -398,6 +495,14 @@ async function requestReply(command) {
   }, TIME_LIMIT);
 
   try {
+    if (weatherQuestion) {
+      const answer = await readWeatherAnswer(pending.controller.signal);
+      if (!isCurrent()) return;
+      appendMessage('assistant', answer);
+      showReady('Resposta enviada', 2100);
+      if (supportsVoice && voiceEnabled) speak(answer);
+      return;
+    }
     const response = await fetch('/api/chat', {
       method: 'POST',
       mode: 'same-origin',
@@ -405,8 +510,8 @@ async function requestReply(command) {
       cache: 'no-store',
       redirect: 'error',
       referrerPolicy: 'no-referrer',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages: [...modelHistory, { role: 'user', content: command }] }),
+      headers: { 'Content-Type': 'application/json', Accept: 'text/plain' },
+      body: JSON.stringify({ messages: [...modelHistory, { role: 'user', content: command }], agendaDay: previousAgendaDay }),
       signal: pending.controller.signal
     });
     if (!isCurrent()) return;
@@ -414,22 +519,44 @@ async function requestReply(command) {
       unavailable(responseError(response.status));
       return;
     }
-    const result = await response.json();
+    const type = response.headers.get('Content-Type')?.split(';', 1)[0].trim();
+    const payload = type === 'application/json' ? await response.json() : null;
+    const raw = type === 'text/plain'
+      ? await readChatStream(response, text => {
+        if (!isCurrent() || !text.trim()) return;
+        if (!pending.draft) {
+          pending.draft = appendMessage('assistant', '', new Date());
+          pending.draft.parentElement.setAttribute('aria-hidden', 'true');
+          setStatus('thinking', 'Respondendo…');
+        }
+        const follow = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 40;
+        pending.draft.textContent = irisCalendar.plainModelReply(text);
+        if (follow) messages.scrollTop = messages.scrollHeight;
+      })
+      : payload?.text;
     if (!isCurrent()) return;
-    if (typeof result?.text !== 'string' || !result.text.trim()) {
+    if (typeof raw !== 'string' || !raw.trim() || raw.length > 8000) {
       unavailable(responseError(502));
       return;
     }
-    const answer = irisCalendar.plainModelReply(result.text) || result.text.trim();
+    const answer = irisCalendar.plainModelReply(raw) || 'Não recebi uma resposta em texto. Tente novamente.';
+    if (payload?.source === 'calendar' && ['today', 'tomorrow'].includes(payload.agendaDay)) agendaDay = payload.agendaDay;
     // The full answer is visible. Only the bounded version goes back to the model.
     const contextAnswer = answer.slice(0, INPUT_LIMIT).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
-    modelHistory = [...modelHistory, { role: 'user', content: command }, { role: 'assistant', content: contextAnswer }]
-      .slice(-PAIR_LIMIT * 2);
+    if (!['agenda-preview', 'calendar', 'gmail'].includes(payload?.source)) {
+      modelHistory = [...modelHistory, { role: 'user', content: command }, { role: 'assistant', content: contextAnswer }]
+        .slice(-PAIR_LIMIT * 2);
+    }
+    pending.draft?.parentElement.remove();
+    pending.draft = null;
     appendMessage('assistant', answer);
     showReady('Resposta enviada', 2100);
-    if (supportsVoice && voiceEnabled) speak(answer);
-  } catch {
-    if (isCurrent()) unavailable(responseError(503));
+    if (payload?.source !== 'gmail' && supportsVoice && voiceEnabled) speak(answer);
+  } catch (error) {
+    if (isCurrent()) {
+      pending.draft?.parentElement.remove();
+      unavailable(responseError(error?.status === 504 ? 504 : 503));
+    }
   } finally {
     if (isCurrent()) {
       window.clearTimeout(pending.timeout);
@@ -438,6 +565,20 @@ async function requestReply(command) {
     }
   }
 }
+
+// BEGIN IRIS MAILBOX COMMAND
+function mailboxCommand(value) {
+  const words = value.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+  if (!/^\s*(?:(?:oi|ola)[\s,]+)?(?:iris[\s,:]+\s*)?(?:(?:voce\s+)?(?:pode|consegue)\s+)?(?:me\s+)?(?:abra|abre|abrir|mostre|mostra|mostrar|exiba|exibir)\b/.test(words)) return null;
+  const gmail = /\b(?:g\s*mail|google)\b/.test(words);
+  const outlook = /\b(?:out\s*look|locaweb|microsoft|corporativ[oa])\b/.test(words);
+  const mailbox = /\b(?:card|caixa|e-?mails?|correio)\b/.test(words);
+  if (!gmail && !outlook && !mailbox) return null;
+  if (/\b(?:envi\w*|exclu\w*|apag\w*|encaminh\w*|arquiv\w*|marc\w*)\b/.test(words)) return null;
+  if (gmail === outlook) return 'choose';
+  return gmail ? 'gmail' : 'outlook';
+}
+// END IRIS MAILBOX COMMAND
 
 function submitCommand(value) {
   const command = value.trim();
@@ -449,28 +590,69 @@ function submitCommand(value) {
     return false;
   }
   input.removeAttribute('aria-invalid');
+  microphone?.noteInteraction();
+  microphone?.cancel();
   stopSpeaking();
   const now = new Date();
+  const mailbox = typeof window.irisOpenMailbox === 'function' ? mailboxCommand(command) : null;
+  if (mailbox) {
+    agendaDay = undefined;
+    appendMessage('user', command, now);
+    clear.disabled = false;
+    const reply = mailbox === 'choose' ? 'Qual caixa você quer abrir: Gmail ou Outlook?'
+      : (window.irisOpenMailbox(mailbox) ? 'Abri o card de não lidos do ' + (mailbox === 'gmail' ? 'Gmail' : 'Outlook') + '.'
+        : 'Não consegui abrir essa caixa.');
+    appendMessage('assistant', reply, now);
+    showReady('Comando local', 2100);
+    if (supportsVoice && voiceEnabled) speak(reply);
+    return true;
+  }
+  const weatherQuestion = canChat && isWeatherQuestion(command);
   const reply = localReply(command, now);
-  if (reply === null && canChat && modelState !== 'ready') {
+  if (reply === null && canChat && !weatherQuestion && modelState !== 'ready') {
     showReady(); // Preserve the unsent text until the model is ready.
     return false;
   }
   appendMessage('user', command, now);
   clear.disabled = false;
   if (reply !== null) {
+    agendaDay = undefined;
     appendMessage('assistant', reply, now);
     showReady('Resposta local enviada', 2100);
     if (supportsVoice && voiceEnabled) speak(reply);
   } else if (!canChat) {
     unavailable('Neste modo, posso responder aos comandos básicos. Para conversar com a IA, abra a Íris pelo servidor local.');
   } else {
-    void requestReply(command);
+    void requestReply(command, weatherQuestion);
   }
   return true;
 }
 
-input.addEventListener('input', () => input.removeAttribute('aria-invalid'));
+input.addEventListener('input', () => {
+  input.removeAttribute('aria-invalid');
+  if (microphone?.listening()) {
+    microphone.cancel();
+    showReady();
+  }
+});
+microphone = window.irisSetupMicrophone?.({
+  button: document.querySelector('#microphone'),
+  wakeButton: document.querySelector('#voice-wake'),
+  indicator: document.querySelector('#voice-wake-indicator'),
+  enabled: canChat,
+  blocked: () => activeRequest !== null,
+  wakeBlocked: () => Boolean(activeRequest || activeSpeech || previewPlaying || input.value.trim()),
+  onStart: () => { stopSpeaking(); setStatus('thinking', 'Ouvindo uma pergunta.'); },
+  onStatus: text => showReady(text, 7500),
+  onText: text => {
+    if (input.value.trim()) return showReady('Rascunho preservado. Limpe o campo para ditar.', 7500);
+    if (!submitCommand(text)) {
+      input.value = text;
+      input.focus({ preventScroll: true });
+      showReady('Confira a frase e clique em Enviar.', 7500);
+    }
+  },
+});
 
 form.addEventListener('submit', (event) => {
   event.preventDefault();
@@ -492,9 +674,11 @@ cancelRequest.addEventListener('click', () => {
 });
 
 function clearConversation() {
+  microphone?.pause();
   cancelActiveRequest();
   stopSpeaking();
   modelHistory = [];
+  agendaDay = undefined;
   messages.replaceChildren(welcome.cloneNode(true));
   input.value = '';
   input.removeAttribute('aria-invalid');
@@ -518,43 +702,89 @@ if (canChat) void watchModelStartup();
 updateClock();
 window.setInterval(updateClock, 1000);
 
-const agendaDate = document.querySelector('#agenda-date');
+let agendaSelected;
+const agendaDateOpen = document.querySelector('#agenda-date-open');
 const agendaDateDisplay = document.querySelector('#agenda-date-display');
 const agendaWeekday = document.querySelector('#agenda-weekday');
 const agendaEvents = document.querySelector('#agenda-events');
 const weekdayFormat = new Intl.DateTimeFormat('pt-BR', { weekday: 'long', timeZone: 'UTC' });
 const agendaFormat = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeZone: 'UTC' });
 const calendarDateFormat = new Intl.DateTimeFormat('sv-SE');
+const agendaTimeFormat = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' });
+const hasLocalAgenda = window.location.protocol === 'http:' && window.location.hostname === '127.0.0.1';
+let currentAgendaRequest;
 
-function renderAgenda() {
-  const selected = agendaDate.valueAsDate;
+async function renderAgenda() {
+  const selected = agendaSelected;
   if (!selected) return;
 
-  agendaDateDisplay.dateTime = agendaDate.value;
+  const day = agendaDayIso(selected);
+  agendaDateDisplay.dateTime = day;
+  agendaDateOpen.setAttribute('aria-label', 'Escolher data dos compromissos: ' + fullDayFormat.format(selected));
   agendaDateDisplay.textContent = agendaFormat.format(selected);
   agendaWeekday.textContent = weekdayFormat.format(selected);
-  const events = demoAgenda.get(agendaDate.value) ?? [];
+  currentAgendaRequest?.abort();
+  if (!hasLocalAgenda) {
+    renderAgendaRows((demoAgenda.get(day) ?? []).map(([time, title, description]) =>
+      ({ time, start: day + 'T' + time, title, description })), 'Nenhum compromisso neste dia.');
+    return;
+  }
+
+  const request = new AbortController();
+  currentAgendaRequest = request;
+  showAgendaMessage('Consultando o Google Calendar…');
+  try {
+    const response = await fetch('/api/agenda/day?date=' + encodeURIComponent(day), {
+      headers: { 'X-Iris-Agenda': 'day' }, cache: 'no-store', mode: 'same-origin', signal: request.signal,
+    });
+    if (!response.headers.get('content-type')?.includes('application/json')) throw new Error('invalid_calendar_response');
+    const data = await response.json();
+    if (request !== currentAgendaRequest || request.signal.aborted) return;
+    if (data.state === 'reconnect') {
+      showAgendaMessage('Conecte ou autorize novamente o Google Calendar na Íris.');
+      return;
+    }
+    if (!response.ok || data.state !== 'ready' || data.source !== 'google' ||
+        data.date !== day || !Array.isArray(data.events)) throw new Error('invalid_calendar_response');
+    renderAgendaRows(data.events.map(event => ({
+      time: event.allDay ? 'Dia inteiro' : agendaTimeFormat.format(new Date(event.start)),
+      start: event.start, title: event.title,
+    })), 'Nenhum compromisso neste dia no Google Calendar.');
+  } catch (error) {
+    if (request === currentAgendaRequest && !request.signal.aborted)
+      showAgendaMessage('Não foi possível consultar o Google Calendar. Selecione a data novamente para tentar.');
+  }
+}
+
+function showAgendaMessage(message) {
+  const empty = document.createElement('p');
+  empty.className = 'empty';
+  empty.textContent = message;
+  agendaEvents.replaceChildren(empty);
+}
+
+function renderAgendaRows(events, emptyMessage) {
   if (!events.length) {
-    const empty = document.createElement('p');
-    empty.className = 'empty';
-    empty.textContent = 'Nenhum compromisso neste dia.';
-    agendaEvents.replaceChildren(empty);
+    showAgendaMessage(emptyMessage);
     return;
   }
 
   const list = document.createElement('ul');
   list.className = 'events';
-  for (const [time, title, description] of events) {
+  for (const { time, start: dateTime, title, description } of events) {
     const item = document.createElement('li');
     const start = document.createElement('time');
-    start.dateTime = `${agendaDate.value}T${time}`;
+    start.dateTime = dateTime;
     start.textContent = time;
     const details = document.createElement('div');
     const name = document.createElement('strong');
     name.textContent = title;
-    const subtitle = document.createElement('small');
-    subtitle.textContent = description;
-    details.append(name, subtitle);
+    details.append(name);
+    if (description) {
+      const subtitle = document.createElement('small');
+      subtitle.textContent = description;
+      details.append(subtitle);
+    }
     item.append(start, details);
     list.append(item);
   }
@@ -575,30 +805,160 @@ const demoAgenda = new Map([
   ]],
 ]);
 
-function showToday() {
-  agendaDate.value = calendarDateFormat.format(new Date());
+function agendaDayIso(day) {
+  return day.toISOString().slice(0, 10);
+}
+
+function makeAgendaDay(year, month, day) {
+  const date = new Date(0);
+  date.setUTCFullYear(year, month, day);
+  return date;
+}
+
+function validAgendaDay(day) {
+  return day.getUTCFullYear() >= 1 && day.getUTCFullYear() <= 9999;
+}
+
+function todayForAgenda() {
+  return new Date(calendarDateFormat.format(new Date()) + 'T00:00:00Z');
+}
+
+function setAgendaDay(day) {
+  if (!validAgendaDay(day)) return;
+  agendaSelected = day;
   renderAgenda();
 }
 
-function navigateAgenda(days) {
-  const selected = agendaDate.valueAsDate;
-  if (!selected) {
-    showToday();
+function showToday() {
+  setAgendaDay(todayForAgenda());
+}
+
+function shiftAgendaDay(date, days) {
+  return makeAgendaDay(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + days);
+}
+
+function shiftAgendaMonth(date, months) {
+  const target = makeAgendaDay(date.getUTCFullYear(), date.getUTCMonth() + months, 1);
+  const end = makeAgendaDay(target.getUTCFullYear(), target.getUTCMonth() + 1, 0);
+  target.setUTCDate(Math.min(date.getUTCDate(), end.getUTCDate()));
+  return target;
+}
+
+document.querySelector('#previous-day').addEventListener('click', () => setAgendaDay(shiftAgendaDay(agendaSelected, -1)));
+document.querySelector('#next-day').addEventListener('click', () => setAgendaDay(shiftAgendaDay(agendaSelected, 1)));
+document.querySelector('#agenda-today').addEventListener('click', showToday);
+
+const calendarDialog = document.querySelector('#agenda-calendar');
+const calendarMonth = document.querySelector('#calendar-month');
+const calendarDays = document.querySelector('#calendar-days');
+const calendarPrev = document.querySelector('#calendar-prev');
+const calendarNext = document.querySelector('#calendar-next');
+const monthFormat = new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+const fullDayFormat = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'full', timeZone: 'UTC' });
+let calendarCursor;
+
+function renderCalendar(focusDay = false) {
+  const { year, month } = { year: calendarCursor.getUTCFullYear(), month: calendarCursor.getUTCMonth() };
+  const first = makeAgendaDay(year, month, 1);
+  const title = monthFormat.format(first);
+  if (calendarMonth.textContent !== title) calendarMonth.textContent = title;
+  const selected = agendaDayIso(agendaSelected);
+  const today = agendaDayIso(todayForAgenda());
+  const active = agendaDayIso(calendarCursor);
+  calendarPrev.disabled = !validAgendaDay(shiftAgendaMonth(calendarCursor, -1));
+  calendarNext.disabled = !validAgendaDay(shiftAgendaMonth(calendarCursor, 1));
+  calendarDays.replaceChildren();
+  let focusTarget;
+  for (let week = 0; week < 6; week++) {
+    const row = document.createElement('div');
+    row.className = 'calendar-row';
+    row.setAttribute('role', 'row');
+    for (let dow = 0; dow < 7; dow++) {
+      const cell = document.createElement('div');
+      cell.setAttribute('role', 'gridcell');
+      row.append(cell);
+      const date = shiftAgendaDay(first, week * 7 + dow - first.getUTCDay());
+      if (!validAgendaDay(date)) continue;
+      const iso = agendaDayIso(date);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = date.getUTCMonth() === month ? 'calendar-day' : 'calendar-day outside';
+      button.dataset.date = iso;
+      button.tabIndex = iso === active ? 0 : -1;
+      button.textContent = date.getUTCDate();
+      button.setAttribute('aria-label', fullDayFormat.format(date));
+      cell.setAttribute('aria-selected', String(iso === selected));
+      if (iso === today) button.setAttribute('aria-current', 'date');
+      if (iso === active) focusTarget = button;
+      cell.append(button);
+    }
+    calendarDays.append(row);
+  }
+  if (focusDay) focusTarget?.focus();
+}
+
+function selectCalendarDay(day) {
+  setAgendaDay(day);
+  calendarDialog.close();
+}
+
+agendaDateOpen.addEventListener('click', () => {
+  calendarCursor = agendaSelected;
+  renderCalendar();
+  calendarDialog.showModal();
+  calendarDays.querySelector('.calendar-day[tabindex="0"]')?.focus();
+});
+calendarDialog.addEventListener('close', () => agendaDateOpen.focus());
+calendarDialog.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  event.preventDefault();
+  calendarDialog.close();
+});
+calendarDialog.addEventListener('click', (event) => {
+  if (event.target !== calendarDialog) return;
+  const box = calendarDialog.getBoundingClientRect();
+  if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) calendarDialog.close();
+});
+calendarDays.addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-date]');
+  if (button) selectCalendarDay(new Date(button.dataset.date + 'T00:00:00Z'));
+});
+calendarDays.addEventListener('keydown', (event) => {
+  const button = event.target.closest('button[data-date]');
+  if (!button || event.altKey || event.ctrlKey || event.metaKey) return;
+  const day = new Date(button.dataset.date + 'T00:00:00Z');
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    selectCalendarDay(day);
     return;
   }
-  selected.setUTCDate(selected.getUTCDate() + days);
-  if (selected.getUTCFullYear() < 1) return;
-  agendaDate.valueAsDate = selected;
-  renderAgenda();
-}
-
-document.querySelector('#previous-day').addEventListener('click', () => navigateAgenda(-1));
-document.querySelector('#next-day').addEventListener('click', () => navigateAgenda(1));
-document.querySelector('#agenda-today').addEventListener('click', showToday);
-agendaDate.addEventListener('change', () => {
-  if (agendaDate.valueAsDate) renderAgenda();
-  else showToday();
+  let next;
+  switch (event.key) {
+    case 'ArrowLeft': next = shiftAgendaDay(day, -1); break;
+    case 'ArrowRight': next = shiftAgendaDay(day, 1); break;
+    case 'ArrowUp': next = shiftAgendaDay(day, -7); break;
+    case 'ArrowDown': next = shiftAgendaDay(day, 7); break;
+    case 'Home': next = shiftAgendaDay(day, -day.getUTCDay()); break;
+    case 'End': next = shiftAgendaDay(day, 6 - day.getUTCDay()); break;
+    case 'PageUp': next = shiftAgendaMonth(day, event.shiftKey ? -12 : -1); break;
+    case 'PageDown': next = shiftAgendaMonth(day, event.shiftKey ? 12 : 1); break;
+    default: return;
+  }
+  event.preventDefault();
+  if (!validAgendaDay(next)) return;
+  calendarCursor = next;
+  renderCalendar(true);
 });
+for (const [button, delta] of [[calendarPrev, -1], [calendarNext, 1]]) {
+  button.addEventListener('click', () => {
+    const next = shiftAgendaMonth(calendarCursor, delta);
+    if (!validAgendaDay(next)) return;
+    calendarCursor = next;
+    renderCalendar();
+    if (button.disabled) calendarDays.querySelector('.calendar-day[tabindex="0"]')?.focus();
+  });
+}
+document.querySelector('#calendar-today').addEventListener('click', () => selectCalendarDay(todayForAgenda()));
 showToday();
 
 const emailDialog = document.querySelector('#email-dialog');
@@ -609,7 +969,8 @@ const emailBodies = [
   'Os materiais para a próxima sessão de estudos estão organizados. Comece pela leitura e anote as dúvidas para conversar com o grupo.',
 ];
 
-for (const button of emailButtons) {
+if (hasLocalAgenda && inboxCount) initMailPanel();
+else for (const button of emailButtons) {
   button.addEventListener('click', () => {
     emailDialog.querySelector('#email-subject').textContent = button.querySelector('strong').textContent;
     emailDialog.querySelector('#email-sender').textContent = button.querySelector('small').textContent;
@@ -619,6 +980,330 @@ for (const button of emailButtons) {
     const unread = emailButtons.filter((entry) => !entry.classList.contains('read')).length;
     inboxCount.textContent = unread === 1 ? '1 não lido' : `${unread} não lidos`;
   });
+}
+
+function initMailPanel() {
+  const panel = inboxCount.closest('.inbox');
+  const list = panel.querySelector('.module-list');
+  const date = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+  const number = new Intl.NumberFormat('pt-BR');
+  const services = [
+    { id: 'gmail', label: 'Gmail', path: '/api/gmail/inbox?view=unread', headers: { 'X-Iris-Gmail': 'inbox' } },
+    { id: 'outlook', label: 'Outlook', path: '/api/outlook/inbox?view=unread', headers: { 'X-Iris-Mail': 'outlook' } },
+  ];
+  function node(tag, css, text) {
+    const item = document.createElement(tag);
+    if (css) item.className = css;
+    if (text !== undefined) item.textContent = text;
+    return item;
+  }
+  function mailFetch(path, headers, signal) {
+    return fetch(path, { headers, mode: 'same-origin', cache: 'no-store', signal });
+  }
+  const cards = node('div', 'iris-mail-cards');
+  const refresh = node('button', 'text-button iris-mail-refresh', 'Atualizar');
+  refresh.type = 'button';
+  refresh.setAttribute('aria-label', 'Atualizar totais de e-mails não lidos de hoje');
+  list.replaceWith(cards);
+  inboxCount.replaceWith(refresh);
+  panel.querySelector('.module-heading').after(node('p', 'iris-mail-range', 'Não lidos de hoje'));
+  const notificationTools = node('div', 'iris-mail-notification-tools');
+  const notifyToggle = node('button', 'text-button iris-mail-notify', 'Ativar avisos');
+  notifyToggle.type = 'button';
+  notifyToggle.setAttribute('role', 'switch');
+  notifyToggle.setAttribute('aria-label', 'Avisos de novos e-mails');
+  notifyToggle.setAttribute('aria-checked', 'false');
+  const noticeStatus = node('p', 'iris-mail-notification-status');
+  noticeStatus.setAttribute('role', 'status');
+  notificationTools.append(notifyToggle, noticeStatus);
+  cards.after(notificationTools);
+
+  const dialog = node('dialog', 'iris-mail-dialog');
+  dialog.id = 'iris-unread-dialog';
+  dialog.setAttribute('aria-labelledby', 'iris-unread-title');
+  const content = node('div', 'iris-mail-dialog-layout');
+  const heading = node('header', 'iris-mail-dialog-header');
+  const title = node('h2');
+  title.id = 'iris-unread-title';
+  const close = node('button', 'text-button iris-mail-close', '×');
+  close.setAttribute('aria-label', 'Fechar');
+  close.title = 'Fechar';
+  close.type = 'button';
+  close.autofocus = true;
+  close.addEventListener('click', () => dialog.close());
+  heading.append(title, close);
+  const status = node('p', 'iris-mail-dialog-status');
+  status.setAttribute('role', 'status');
+  const messages = node('ul', 'module-list iris-mail-dialog-list');
+  messages.tabIndex = 0;
+  messages.setAttribute('aria-label', 'Mensagens não lidas de hoje');
+  const more = node('button', 'text-button iris-mail-more', 'Carregar mais');
+  more.type = 'button';
+  more.hidden = true;
+  content.append(heading, node('p', 'iris-mail-range iris-mail-dialog-range', 'Não lidos de hoje'), status, messages, more);
+  dialog.append(content);
+  document.body.append(dialog);
+
+  const accountState = new Map();
+  const countLabels = new Map();
+  const placeholders = {
+    not_connected: 'Não conectado',
+    reconnect: 'Autorize novamente',
+    unavailable: 'Indisponível',
+    stale: 'Reinicie a Íris',
+  };
+  let summaryRequest, mailbox, opener;
+  function validatedAddress(value) {
+    return typeof value === 'string' && value.length <= 254 &&
+      /^[^\s\p{Cc}\p{Cf}<>@]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/iu.test(value) ? value : undefined;
+  }
+  function setState(id, value) {
+    const validCount = Number.isSafeInteger(value?.unreadCount) && value.unreadCount >= 0;
+    const state = value?.state === 'ready' && validCount ? value :
+      { state: Object.hasOwn(placeholders, value?.state) ? value.state : 'unavailable' };
+    const address = validatedAddress(value?.address);
+    accountState.set(id, { ...state, address });
+    if (mailbox?.service.id === id && dialog.open) title.textContent = address ?? mailbox.service.label;
+    countLabels.get(id).textContent = state.state === 'ready'
+      ? number.format(state.unreadCount) + (state.unreadCount === 1 ? ' não lido' : ' não lidos')
+      : placeholders[state.state];
+  }
+  async function updateCounts() {
+    summaryRequest?.abort();
+    const request = new AbortController();
+    summaryRequest = request;
+    refresh.setAttribute('aria-busy', 'true');
+    try {
+      const response = await mailFetch('/api/mail/summary', { 'X-Iris-Mail': 'summary' }, request.signal);
+      if (request !== summaryRequest) return;
+      if (response.status === 404) {
+        for (const { id } of services) setState(id, { state: 'stale' });
+        return;
+      }
+      const body = await response.json();
+      if (request !== summaryRequest) return;
+      if (!response.ok || body.state !== 'ready' || !body.accounts) throw new Error();
+      for (const { id } of services) setState(id, body.accounts[id]);
+    } catch {
+      if (request === summaryRequest && !request.signal.aborted)
+        for (const { id } of services) setState(id, { state: 'unavailable' });
+    } finally {
+      if (request === summaryRequest) refresh.removeAttribute('aria-busy');
+    }
+  }
+  function messageRow(message) {
+    const row = node('li', 'iris-mail-message');
+    const subject = node('strong', '', typeof message?.subject === 'string' ? message.subject : 'Sem assunto');
+    const from = node('small', '', typeof message?.from === 'string' ? message.from : 'Remetente desconhecido');
+    const time = node('time');
+    const received = new Date(typeof message?.receivedAt === 'string' ? message.receivedAt : NaN);
+    if (Number.isFinite(received.getTime())) {
+      time.dateTime = received.toISOString();
+      time.textContent = date.format(received);
+    } else time.textContent = 'Data indisponível';
+    row.append(subject, from, time);
+    return row;
+  }
+  function setLoadControls(current) {
+    more.hidden = !current?.next;
+    if (current?.loading) more.setAttribute('aria-disabled', 'true');
+    else more.removeAttribute('aria-disabled');
+  }
+  async function loadPage(current) {
+    if (mailbox !== current || current.loading || !dialog.open || (current.loaded && !current.next)) return;
+    const { service, controller } = current;
+    const token = current.next;
+    current.loading = true;
+    setLoadControls(current);
+    status.textContent = current.loaded ? 'Carregando mais e-mails…' : 'Consultando a caixa de entrada…';
+    let succeeded = false;
+    try {
+      const path = service.path + (token ? '&pageToken=' + encodeURIComponent(token) : '');
+      const response = await mailFetch(path, service.headers, controller.signal);
+      if (mailbox !== current || !dialog.open) return;
+      if (response.status === 404 && accountState.get(service.id)?.state === 'stale') {
+        status.textContent = 'Reinicie a Íris no PowerShell para aplicar a atualização.';
+        return;
+      }
+      const body = await response.json();
+      if (mailbox !== current || !dialog.open) return;
+      if (body.state === 'reconnect' || body.state === 'not_connected') {
+        status.textContent = 'Conecte ou autorize o ' + service.label + ' na Íris para ver os não lidos.';
+        return;
+      }
+      if (!response.ok || body.state !== 'ready' || !Array.isArray(body.messages)) throw new Error();
+      const next = body.nextPageToken;
+      if (next != null && (typeof next !== 'string' || !next || next.length > 4096 ||
+          next === token || current.seen.has(next))) throw new Error();
+      if (token) current.seen.add(token);
+      current.next = next || undefined;
+      current.loaded = true;
+      current.retry = false;
+      messages.append(...body.messages.map(messageRow));
+      status.textContent = messages.children.length
+        ? (current.next ? number.format(messages.children.length) + ' carregados.' : '')
+        : (current.next ? 'Carregue mais para continuar.' : 'Nenhum e-mail não lido de hoje na caixa de entrada.');
+      succeeded = true;
+    } catch {
+      if (mailbox === current && dialog.open && !controller.signal.aborted) {
+        current.retry = true;
+        status.textContent = current.loaded ? 'Não foi possível carregar mais. Tente novamente.' :
+          'Não foi possível consultar o ' + service.label + ' agora.';
+      }
+    } finally {
+      if (mailbox === current && dialog.open) {
+        current.loading = false;
+        if (!current.next && document.activeElement === more) (messages.children.length ? messages : close).focus();
+        setLoadControls(current);
+        if (succeeded && current.next) requestAnimationFrame(() => maybeLoadMore(current));
+      }
+    }
+  }
+  function maybeLoadMore(current) {
+    if (!current?.next || current.retry || !dialog.open || mailbox !== current) return;
+    if (messages.scrollHeight - messages.clientHeight - messages.scrollTop <= 48) void loadPage(current);
+  }
+  function openAccount(service, trigger) {
+    mailbox?.controller.abort();
+    const current = { service, controller: new AbortController(), seen: new Set() };
+    mailbox = current;
+    opener = trigger;
+    title.textContent = accountState.get(service.id)?.address ?? service.label;
+    status.textContent = '';
+    messages.replaceChildren();
+    messages.scrollTop = 0;
+    setLoadControls(current);
+    if (!dialog.open) dialog.showModal();
+    close.focus();
+    void loadPage(current);
+    return true;
+  }
+  messages.addEventListener('scroll', () => maybeLoadMore(mailbox), { passive: true });
+  more.addEventListener('click', () => { if (mailbox?.next) void loadPage(mailbox); });
+  const accountCards = new Map();
+  window.irisOpenMailbox = (key) => {
+    const service = services.find(account => account.id === key);
+    if (!service) return false;
+    const trigger = document.activeElement instanceof HTMLElement && !dialog.contains(document.activeElement)
+      ? document.activeElement : accountCards.get(key);
+    return openAccount(service, trigger);
+  };
+  for (const service of services) {
+    const card = node('button', 'iris-mail-card');
+    card.type = 'button';
+    card.setAttribute('aria-haspopup', 'dialog');
+    card.setAttribute('aria-controls', dialog.id);
+    const name = node('strong', '', service.label);
+    const count = node('span', 'iris-mail-count', 'Consultando…');
+    count.setAttribute('aria-live', 'polite');
+    countLabels.set(service.id, count);
+    card.append(name, count);
+    cards.append(card);
+    accountCards.set(service.id, card);
+    card.addEventListener('click', () => openAccount(service, card));
+  }
+  dialog.addEventListener('close', () => {
+    if (dialog.open) return;
+    mailbox?.controller.abort();
+    mailbox = undefined;
+    messages.replaceChildren();
+    status.textContent = '';
+    setLoadControls();
+    opener?.focus();
+    opener = undefined;
+  });
+  let arrivalWatch;
+  function setNoticeEnabled(enabled) {
+    notifyToggle.setAttribute('aria-checked', String(enabled));
+    notifyToggle.textContent = enabled ? 'Pausar avisos' : 'Ativar avisos';
+  }
+  function stopNotices(label) {
+    if (arrivalWatch) {
+      clearTimeout(arrivalWatch.timer);
+      arrivalWatch.controller?.abort();
+      arrivalWatch = undefined;
+    }
+    setNoticeEnabled(false);
+    noticeStatus.textContent = label;
+  }
+  function newArrivals(state, service, day, result) {
+    if (result?.state !== 'ready' || !Array.isArray(result.ids) ||
+        result.ids.some(id => typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(id))) return 0;
+    const ids = new Set(result.ids);
+    const prior = state.seen.get(service.id);
+    if (prior && day < prior.day) return 0;
+    const seen = prior?.day === day ? prior.ids : new Set();
+    let added = 0;
+    for (const id of ids) {
+      if (!seen.has(id) && prior) added++;
+      seen.add(id);
+    }
+    state.seen.set(service.id, { day, ids: seen });
+    return added;
+  }
+  async function pollArrivals(state) {
+    if (arrivalWatch !== state || state.controller) return;
+    const request = new AbortController();
+    state.controller = request;
+    try {
+      const response = await mailFetch('/api/mail/arrivals', { 'X-Iris-Mail': 'arrivals' }, request.signal);
+      const data = await response.json();
+      if (arrivalWatch !== state) return;
+      if (!response.ok || data.state !== 'ready' || typeof data.day !== 'string' ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(data.day) || !data.accounts) {
+        noticeStatus.textContent = response.status === 404 ? 'Reinicie a Íris para usar avisos.' : 'Avisos temporariamente indisponíveis.';
+        return;
+      }
+      if (typeof data.generation === 'string') {
+        if (state.generation !== undefined && state.generation !== data.generation) {
+          state.seen.clear();
+          state.hasNotice = false;
+        }
+        state.generation = data.generation;
+      }
+      const labels = services.flatMap(service => {
+        const count = newArrivals(state, service, data.day, data.accounts[service.id]);
+        return count ? [service.label + ': ' + number.format(count) + (count === 1 ? ' novo e-mail' : ' novos e-mails')] : [];
+      });
+      if (labels.length) {
+        const text = labels.join(' · ');
+        noticeStatus.textContent = text;
+        if (window.Notification?.permission === 'granted') {
+          try { new window.Notification('Novos e-mails na Íris', { body: text }); } catch {}
+        }
+        void updateCounts();
+      } else if (state.seen.size && !state.hasNotice) {
+        noticeStatus.textContent = window.Notification?.permission === 'granted' ? 'Avisos ativos enquanto a Íris estiver aberta.' : 'Avisos ativos no painel da Íris.';
+      } else if (!state.seen.size) {
+        noticeStatus.textContent = 'Aguardando a conexão de uma conta de e-mail.';
+      }
+      if (labels.length) state.hasNotice = true;
+    } catch {
+      if (arrivalWatch === state && !request.signal.aborted) noticeStatus.textContent = 'Avisos temporariamente indisponíveis.';
+    } finally {
+      if (arrivalWatch === state) {
+        state.controller = undefined;
+        state.timer = setTimeout(() => void pollArrivals(state), 60000);
+      }
+    }
+  }
+  notifyToggle.addEventListener('click', () => {
+    if (arrivalWatch) {
+      stopNotices('Avisos pausados.');
+      return;
+    }
+    const state = { seen: new Map() };
+    arrivalWatch = state;
+    setNoticeEnabled(true);
+    noticeStatus.textContent = 'Preparando avisos…';
+    if (window.Notification?.permission === 'default') {
+      try { void window.Notification.requestPermission().catch(() => {}); } catch {}
+    }
+    void pollArrivals(state);
+  });
+  window.addEventListener('pagehide', () => stopNotices(''), { capture: true });
+  refresh.addEventListener('click', () => void updateCounts());
+  void updateCounts();
 }
 
 const canvas = document.querySelector('#core');

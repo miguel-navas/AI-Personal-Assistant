@@ -1,0 +1,27 @@
+.iris-climate { margin-top: .6rem; min-width: 0; color: var(--muted); }
+.iris-climate-status { margin: .25rem 0; }
+.iris-climate-status:empty { display: none; }
+.iris-climate-city { margin: 0 0 .4rem; font-size: .83rem; }
+.iris-climate-metrics { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .34rem; margin: 0; }
+.iris-climate-metric { min-width: 0; padding: .32rem .5rem; background: #0d0d15a6; border: 1px solid #c885593b; border-radius: .35rem; }
+.iris-climate-headline { container-type: inline-size; display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); align-items: baseline; column-gap: .4rem; margin-top: 7px; }
+.iris-climate-headline .clock, .iris-climate-headline-temp {
+  display: block; margin: 0; min-width: 0; white-space: nowrap; font: 650 clamp(.8rem, 10cqi, 3.8rem)/1.06 var(--display-font);
+  letter-spacing: -.045em; font-variant-numeric: tabular-nums; color: var(--accent); text-shadow: 0 0 24px #ff742f36;
+}
+.iris-climate-headline-temp { text-align: right; }
+.iris-climate-season { grid-column: 1 / -1; display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; column-gap: .4rem; }
+.iris-climate-metric dt { color: var(--muted); font-size: .72rem; }
+.iris-climate-metric dd { margin: .13rem 0 0; color: var(--text); font-size: .89rem; font-weight: 650; overflow-wrap: anywhere; }
+.iris-climate-timeline { margin: .55rem 0 .25rem; padding: .36rem .36rem .26rem; background: #0d0d15a6; border: 1px solid #c885593b; border-radius: .35rem; }
+.iris-climate-timeline figcaption { padding-inline: .15rem; color: var(--text); font-size: .76rem; }
+.iris-climate-plot { display: block; width: 100%; height: auto; max-height: 7rem; }
+.iris-climate-plot text { fill: var(--muted); font-size: 10px; }
+.climate-grid-line { stroke: var(--line); stroke-width: 1; }
+.climate-temp-line { fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.climate-marker-guide { stroke: var(--accent); stroke-width: 1; stroke-opacity: .5; stroke-dasharray: 2 3; }
+.climate-marker-dot { fill: var(--accent); stroke: #15111a; stroke-width: 1.5; }
+.iris-climate-plot .climate-marker-value { fill: #ffd2b7; stroke: #15111a; stroke-width: 3; paint-order: stroke fill; font-size: 11px; font-weight: 700; }
+.iris-climate-marker-summary { margin: 0; font-size: .75rem; color: var(--text); text-align: center; }
+.iris-climate-source { font-size: .7rem; }
+.iris-climate a { color: var(--accent); }

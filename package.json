@@ -1,0 +1,9 @@
+{
+  "name": "iris-desktop-local",
+  "version": "0.1.0",
+  "private": true,
+  "dependencies": {
+    "imapflow": "2.12.2",
+    "libmime": "5.6.5"
+  }
+}

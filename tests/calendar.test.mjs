@@ -49,3 +49,22 @@ test('strips paired bold markers and preserves literal signs', () => {
   assert.equal(calendar.plainModelReply('2 * 3 e nome_de_arquivo'), '2 * 3 e nome_de_arquivo');
   assert.equal(calendar.plainModelReply('**Lua**, __oceano__.'), 'Lua, oceano.');
 });
+
+test('removes emojis without losing accents, numbers or ordinary symbols', () => {
+  assert.equal(calendar.stripEmojis('Oi 😊, Miguel! 🇧🇷 👩🏽‍💻'), 'Oi, Miguel!');
+  assert.equal(calendar.plainModelReply('📊 **IPCA:** 0,32% 📈'), 'IPCA: 0,32%');
+  assert.equal(calendar.stripEmojis('hoje🙂amanhã'), 'hoje amanhã');
+  assert.equal(calendar.stripEmojis('1️⃣, 👍🏽'), ',');
+  assert.equal(calendar.stripEmojis('Atenção ⚠: R$ 10 × 2 © 2026'), 'Atenção: R$ 10 × 2 © 2026');
+  assert.equal(calendar.stripEmojis('😊🇧🇷'), '');
+});
+
+
+test('recognizes the reported voice transcription without intercepting unrelated questions', () => {
+  const time = '2026-12-07T21:20:00Z';
+  const transcribed = 'em que estação do ano estãos'.normalize('NFD').replace(/\p{M}/gu,'');
+  assert.match(at(time,transcribed), /na primavera/);
+  assert.match(at(time,'em que estacao do ano estao no hemisferio norte'), /no outono/);
+  assert.equal(at(time,'qual e a historia da banda kiss'),null);
+  assert.equal(at(time,'em que estacao de trem estamos'),null);
+});

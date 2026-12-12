@@ -66,11 +66,6 @@ p, h2 { margin: 0; }
 .date-nav { display: grid; grid-template-columns: 33px minmax(0, 1fr) 33px; gap: 4px; margin-top: 10px; border-block: 1px solid var(--line); }
 .date-nav button { min-height: 36px; padding: 0; border: 0; background: transparent; color: var(--accent); font: 1.4rem var(--symbols); }
 .date-nav button:hover, .email:hover { background: #ff823d12; }
-.date-field { position: relative; width: min(100%, 160px); margin-inline: auto; }
-.date-field input { width: 100%; min-width: 0; height: 100%; padding: 3px 2px; border: 0; background: transparent; color: var(--text); font-size: .88rem; }
-.date-field time { position: absolute; inset: 0 32px 0 0; display: grid; align-items: center; padding-left: 2px; background: var(--page); font-size: .88rem; pointer-events: none; }
-.date-field:focus-within time { visibility: hidden; }
-.date-nav input::-webkit-calendar-picker-indicator { cursor: pointer; }
 .agenda-meta { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 6px; }
 .agenda-meta p { color: var(--muted); font-size: .8rem; }
 .text-button { padding: 5px 0 5px 5px; color: var(--accent); border: 0; background: transparent; font-size: .81rem; }
@@ -88,6 +83,10 @@ p, h2 { margin: 0; }
 .email-dot { width: 5px; height: 5px; border: 1px solid var(--accent); background: var(--accent); border-radius: 50%; align-self: center; }
 .email.read .email-dot { background: transparent; border-color: var(--muted); }
 .email time { font-size: .75rem; color: var(--muted); }
+.gmail-controls { display: flex; flex-wrap: wrap; gap: 12px; }
+.gmail-row { display: grid; gap: 3px; padding-block: 8px; overflow-wrap: anywhere; }
+.gmail-row time { font-size: .75rem; color: var(--muted); }
+.inbox .empty:empty { display: none; }
 .study-list li, .development-list li { padding-block: 8px; }
 .segments { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-top: 7px; max-width: 200px; }
 .segments i { height: 3px; background-color: var(--line); }
@@ -149,6 +148,9 @@ p, h2 { margin: 0; }
 .prompt { color: var(--accent); }
 #command { flex: 1; min-width: 0; color: var(--text); background: transparent; border: 0; outline: 0; padding-block: 6px; }
 #command::placeholder { color: var(--muted); }
+.microphone { min-height: 35px; white-space: nowrap; }
+.microphone[aria-pressed="true"], #voice-wake[aria-pressed="true"] { color: #ffb285; border-color: var(--accent); }
+.voice-wake-indicator { margin: 0 0 6px; font-size: .78rem; color: #ffb285; }
 .send { min-height: 35px; background: var(--accent); color: #211008; border: 0; padding: 0 13px; font-weight: 700; font-size: .85rem; }
 .send:hover { background: #ffa06a; }
 .quick { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 5px; }
@@ -211,3 +213,71 @@ p, h2 { margin: 0; }
 .send:disabled { opacity: .6; }
 .quick button:disabled { opacity: .6; }
 #command[aria-invalid="true"] { box-shadow: inset 0 -1px #ffbe99; }
+
+/* Compact mail dashboard; the private list scrolls only inside its dialog. */
+.iris-mail-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 106px), 1fr)); gap: 8px; }
+.iris-mail-card { display: grid; gap: 3px; min-width: 0; min-height: 54px; padding: 7px 9px; background: #18110e; border: 1px solid var(--line); color: var(--text); text-align: start; }
+.iris-mail-card:hover, .iris-mail-card:focus-visible { border-color: var(--accent); }
+.iris-mail-count { color: var(--accent); font-size: .78rem; overflow-wrap: anywhere; }
+.iris-mail-refresh { flex: 0 0 auto; }
+.iris-mail-dialog { width: min(calc(100% - 28px), 510px); max-height: min(78vh, 600px); max-height: min(78dvh, 600px); overflow: hidden; padding: 0; border: 1px solid var(--line); color: var(--text); background: #18110e; }
+.iris-mail-dialog::backdrop { background: #0d0b0acc; }
+.iris-mail-dialog-layout { display: flex; flex-direction: column; min-height: 0; max-height: min(78vh, 600px); max-height: min(78dvh, 600px); padding: 16px; box-sizing: border-box; }
+.iris-mail-dialog-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex: 0 0 auto; }
+.iris-mail-dialog-header h2 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.iris-mail-close { flex-shrink: 0; font-size: 1.65rem; line-height: 1; min-width: 32px; min-height: 32px; padding: 2px 5px; }
+.iris-mail-dialog-status { flex: 0 0 auto; color: var(--muted); margin: 8px 0; }
+.iris-mail-dialog-status:empty, .iris-mail-dialog-list:empty { display: none; }
+.iris-mail-dialog-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #7d6355 transparent; }
+.iris-mail-message { display: grid; gap: 4px; padding: 9px 0; overflow-wrap: anywhere; }
+.iris-mail-message time { color: var(--muted); font-size: .78rem; }
+body:has(.iris-mail-dialog[open]) { overflow: hidden; }
+
+.iris-mail-more { align-self: flex-start; flex-shrink: 0; margin-top: 6px; }
+.iris-mail-more[hidden] { display: none; }
+.iris-mail-more[aria-disabled='true'] { opacity: .65; }
+
+.iris-mail-range { margin: 0 0 6px; color: var(--muted); font-size: .78rem; }
+.iris-mail-dialog-range { margin: 6px 0 0; flex: 0 0 auto; }
+.iris-mail-notification-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 9px; margin-top: 7px; }
+.iris-mail-notify { flex-shrink: 0; }
+.iris-mail-notify[aria-checked='true'] { text-decoration: underline; text-underline-offset: 3px; }
+.iris-mail-notification-status { margin: 0; color: var(--muted); font-size: .75rem; }
+.iris-mail-notification-status:empty { display: none; }
+
+/* Local AI subscription usage, in the space below the project cards. */
+.ai-usage[hidden] { display: none; }
+.usage-grid { display: grid; gap: 6px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 98px), 1fr)); margin-top: 6px; }
+.usage-provider { min-width: 0; border: 1px solid var(--line); padding: 6px 7px; display: grid; align-content: start; gap: 3px; font-size: .76rem; overflow-wrap: anywhere; }
+.usage-provider strong { font-size: .79rem; }
+.usage-provider small, #usage-update { display: block; color: var(--muted); font-size: .69rem; line-height: 1.35; }
+.usage-provider a { color: var(--accent); }
+.usage-meter { display: grid; gap: 2px; margin-bottom: 4px; }
+.usage-meter progress { width: 100%; height: 5px; accent-color: var(--accent); }
+#usage-update { margin: 5px 0 0; }
+
+/* Iris day picker, independent of the operating system's calendar theme. */
+.date-nav #agenda-date-open { min-width: 0; display: flex; align-items: center; justify-content: center; gap: .6rem; padding-inline: .25rem; color: var(--text); font: 650 .87rem var(--ui-font); }
+#agenda-date-open svg { flex: none; color: var(--accent); }
+#agenda-date-open time { background: none; }
+.agenda-calendar { width: min(calc(100% - 24px), 365px); max-height: calc(100dvh - 24px); padding: 16px; overflow: auto; margin: auto; color: var(--text); background: radial-gradient(ellipse at 90% 0%, #2f1b15, #151016 58%); border: 1px solid var(--line); box-shadow: 0 18px 65px #000b; }
+.agenda-calendar::backdrop { background: #09090eb8; backdrop-filter: blur(4px); }
+body:has(.agenda-calendar[open]) { overflow: hidden; }
+.calendar-heading { align-items: center; border-bottom: 1px solid var(--line); padding-bottom: 7px; }
+.calendar-heading h2 { font-family: var(--display-font); color: var(--text); }
+.calendar-control { width: 34px; min-height: 34px; border: 1px solid var(--line); color: var(--accent); background: #ff823d07; font: 1.28rem var(--symbols); }
+.calendar-control:disabled { opacity: .42; }
+.calendar-month-nav { margin: 10px 0 7px; display: grid; grid-template-columns: 34px minmax(0,1fr) 34px; align-items: center; gap: 7px; text-align: center; }
+#calendar-month { color: var(--accent); font-weight: 700; text-transform: capitalize; font-size: .9rem; }
+.calendar-row { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; text-align: center; }
+.calendar-weekdays { color: var(--muted); font-size: .72rem; padding-bottom: 4px; }
+#calendar-days { display: grid; gap: 3px; }
+.calendar-day { position: relative; width: 100%; min-height: 33px; padding: 0; border: 1px solid transparent; color: var(--text); background: #ff823d08; font: 650 .84rem var(--ui-font); }
+.calendar-day.outside { color: var(--muted); background: transparent; }
+.calendar-day[aria-current="date"]::after, .calendar-footer i { content: ""; width: 4px; height: 4px; border-radius: 50%; background: var(--accent); }
+.calendar-day[aria-current="date"]::after { position: absolute; left: calc(50% - 2px); bottom: 3px; }
+.calendar-control:not(:disabled):hover, .calendar-day:hover { border-color: var(--corner); background: #ff823d22; }
+.calendar-row [aria-selected="true"] .calendar-day { border-color: var(--accent); background: var(--accent); color: #1c120e; }
+.calendar-row [aria-selected="true"] .calendar-day::after { background: #1c120e; }
+.calendar-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-top: 1px solid var(--line); margin-top: 9px; padding-top: 4px; color: var(--muted); font-size: .76rem; }
+.calendar-footer span { display: inline-flex; align-items: center; gap: 6px; }
